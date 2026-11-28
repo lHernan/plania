@@ -1,0 +1,286 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// S2, S4, S5, S9, S12 (odd/tasks/tachao-guide.md): places come from the source, narrations are
+// generated once on the server from those facts only, spoken by OpenAI and shared by publishing.
+vi.mock("@/lib/ai/provider", () => ({ runAiPrompt: vi.fn() }));
+vi.mock("@/lib/guide/tts", async (original) => ({ ...(await original<typeof import("@/lib/guide/tts")>()), synthesizeSpeech: vi.fn() }));
+vi.mock("@/lib/guide/wikipedia", async (original) => ({
+  ...(await original<typeof import("@/lib/guide/wikipedia")>()),
+  searchNearbyPlaces: vi.fn(),
+  fetchArticleText: vi.fn(),
+}));
+
+type Row = Record<string, unknown>;
+type RpcResult = { data: unknown; error: { message: string } | null };
+
+const SESSION = "11111111-1111-4111-8111-111111111111";
+const PLACE = "22222222-2222-4222-8222-222222222222";
+
+const db = vi.hoisted(() => ({
+  user: { id: "host" } as { id: string; is_anonymous?: boolean } | null,
+  tables: {} as Record<string, Row[]>,
+  rpc: {} as Record<string, RpcResult>,
+  rpcCalls: [] as Array<{ admin: boolean; fn: string; args: Record<string, unknown> }>,
+  uploads: [] as Array<{ bucket: string; path: string }>,
+  upserts: [] as Row[][],
+}));
+
+function query(table: string) {
+  const filters: Array<(row: Row) => boolean> = [];
+  let limit = Infinity;
+  const rows = () => (db.tables[table] ?? []).filter((row) => filters.every((f) => f(row))).slice(0, limit);
+  const builder = {
+    select: () => builder,
+    order: () => builder,
+    in: (key: string, values: unknown[]) => {
+      filters.push((row) => values.includes(row[key]));
+      return builder;
+    },
+    not: (key: string) => {
+      filters.push((row) => row[key] !== null && row[key] !== undefined);
+      return builder;
+    },
+    limit: (n: number) => {
+      limit = n;
+      return builder;
+    },
+    eq: (key: string, value: unknown) => {
+      filters.push((row) => row[key] === value);
+      return builder;
+    },
+    maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
+    upsert: (input: Row[]) => {
+      db.upserts.push(input);
+      const stored = input.map((row, i) => ({ id: `place-${i}`, ...row }));
+      return { select: async () => ({ data: stored, error: null }) };
+    },
+    then: (resolve: (value: { data: Row[]; error: null }) => unknown) => Promise.resolve({ data: rows(), error: null }).then(resolve),
+  };
+  return builder;
+}
+
+function client(admin: boolean) {
+  return {
+    auth: { getUser: async () => ({ data: { user: db.user }, error: db.user ? null : { message: "no session" } }) },
+    from: (table: string) => query(table),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      db.rpcCalls.push({ admin, fn, args });
+      return db.rpc[fn] ?? { data: null, error: null };
+    },
+    storage: {
+      from: (bucket: string) => ({
+        upload: async (path: string) => {
+          db.uploads.push({ bucket, path });
+          return { data: { path }, error: null };
+        },
+      }),
+    },
+  };
+}
+
+vi.mock("@/lib/supabase-server", () => ({
+  getAuthClient: () => client(false),
+  getServiceRoleSupabase: () => client(true),
+}));
+
+const { runAiPrompt } = vi.mocked(await import("@/lib/ai/provider"));
+const { synthesizeSpeech } = vi.mocked(await import("@/lib/guide/tts"));
+const wiki = vi.mocked(await import("@/lib/guide/wikipedia"));
+const narrateRoute = await import("@/app/api/guide/narrate/route");
+const placesRoute = await import("@/app/api/guide/places/route");
+
+const post = (url: string, body: unknown) =>
+  new Request(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer t" }, body: JSON.stringify(body) });
+const narrate = (body: unknown) => narrateRoute.POST(post("http://x/api/guide/narrate", body));
+const places = (body: unknown) => placesRoute.POST(post("http://x/api/guide/places", body));
+
+/** One MPEG-1 Layer III frame (128 kbps, 44.1 kHz) repeated: a valid MP3 of known length. */
+function mp3(frames: number) {
+  const bytes = new Uint8Array(frames * 417);
+  for (let i = 0; i < frames; i++) bytes.set([0xff, 0xfb, 0x90, 0x00], i * 417);
+  return bytes;
+}
+
+const longText = "Look at the tower in front of you. " + "It has a story the source tells. ".repeat(10);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  db.user = { id: "host" };
+  db.rpcCalls = [];
+  db.uploads = [];
+  db.upserts = [];
+  db.tables = {
+    guide_sessions: [{
+      id: SESSION, trip_id: "trip", host_user_id: "host", status: "active", language: "es", voice: "coral",
+      personality: "storyteller", current_place_id: PLACE, current_narration_id: null,
+    }],
+    guide_places: [{ id: PLACE, external_place_id: "wikipedia:es:1", name: "Sample Tower", category: "tower", description: "Facts from the article." }],
+    guide_narrations: [],
+    trips: [{ id: "trip", name: "Weekend" }],
+    trip_days: [{ id: "d1", trip_id: "trip", date: "2026-11-28" }],
+    activities: [{ id: "a1", trip_id: "trip", day_id: "d1", title: "Lunch at the market" }],
+  };
+  db.rpc = {
+    guide_claim_generation: { data: true, error: null },
+    consume_ai_quota: { data: [{ allowed: true, used: 1, remaining: 39 }], error: null },
+    guide_publish_narration: { data: { id: "n1", sequence_number: 1 }, error: null },
+  };
+  runAiPrompt.mockResolvedValue(JSON.stringify({ title: "The tower", text: longText }));
+  synthesizeSpeech.mockResolvedValue(mp3(50));
+  wiki.fetchArticleText.mockResolvedValue(null);
+});
+
+describe("POST /api/guide/narrate", () => {
+  it("generates once from the place facts, speaks it, stores the MP3 and publishes it to everyone", async () => {
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE, localDate: "2026-11-28" });
+    expect(res.status).toBe(200);
+    expect(runAiPrompt).toHaveBeenCalledTimes(1);
+    const [, user] = runAiPrompt.mock.calls[0];
+    expect(user).toContain("Facts from the article.");
+    expect(user).toContain("Lunch at the market");
+    expect(synthesizeSpeech).toHaveBeenCalledWith(expect.stringContaining("Look at the tower"), { voice: "coral", personality: "storyteller", language: "es" });
+    expect(db.uploads).toHaveLength(1);
+    expect(db.uploads[0].bucket).toBe("guide-audio");
+    expect(db.uploads[0].path).toMatch(new RegExp(`^${SESSION}/[0-9a-f-]{36}\\.mp3$`));
+
+    const publish = db.rpcCalls.find((c) => c.fn === "guide_publish_narration");
+    expect(publish?.admin).toBe(true);
+    expect(publish?.args).toMatchObject({
+      p_session_id: SESSION, p_place_id: PLACE, p_kind: "intro", p_title: "The tower",
+      p_audio_path: db.uploads[0].path, p_duration_ms: Math.round((50 * 1152 * 1000) / 44100), p_requested_by: "host",
+    });
+    expect(publish?.args.p_narration_id).toBe(db.uploads[0].path.split("/")[1].replace(".mp3", ""));
+    // The claim and the quota run with the caller's own client.
+    expect(db.rpcCalls.find((c) => c.fn === "guide_claim_generation")?.admin).toBe(false);
+    expect(db.rpcCalls.find((c) => c.fn === "consume_ai_quota")?.admin).toBe(false);
+  });
+
+  it("reuses an earlier narration of the same place, language, voice and personality without AI or speech", async () => {
+    db.tables.guide_narrations.push({
+      id: "old", session_id: "other-session", place_id: PLACE, kind: "intro", language: "es", voice: "coral", personality: "storyteller",
+      title: "Old", narration_text: longText, audio_path: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp3", duration_ms: 40_000,
+    });
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ reused: true });
+    expect(runAiPrompt).not.toHaveBeenCalled();
+    expect(synthesizeSpeech).not.toHaveBeenCalled();
+    expect(db.rpcCalls.some((c) => c.fn === "consume_ai_quota")).toBe(false);
+    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({
+      p_audio_path: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp3", p_duration_ms: 40_000, p_title: "Old",
+    });
+  });
+
+  it("never narrates the same place twice in a session", async () => {
+    db.tables.guide_narrations.push({ id: "n0", session_id: SESSION, place_id: PLACE, kind: "intro" });
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_narrated", narrationId: "n0" });
+    expect(runAiPrompt).not.toHaveBeenCalled();
+  });
+
+  it("lets any participant ask about the current place, but only the host pick a place", async () => {
+    db.user = { id: "friend" };
+    expect((await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE })).status).toBe(403);
+    const res = await narrate({ sessionId: SESSION, kind: "curious" });
+    expect(res.status).toBe(200);
+    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({ p_place_id: PLACE, p_kind: "curious", p_requested_by: "friend" });
+  });
+
+  it("tells more from the full article about the place of the current narration", async () => {
+    db.tables.guide_sessions[0].current_narration_id = "n0";
+    db.tables.guide_narrations.push({ id: "n0", session_id: SESSION, place_id: PLACE, kind: "intro", title: "First", narration_text: "Told before." });
+    wiki.fetchArticleText.mockResolvedValue("The whole article text.");
+    const res = await narrate({ sessionId: SESSION, kind: "more" });
+    expect(res.status).toBe(200);
+    expect(wiki.fetchArticleText).toHaveBeenCalledWith("wikipedia:es:1");
+    const [, user] = runAiPrompt.mock.calls[0];
+    expect(user).toContain("The whole article text.");
+    expect(user).toContain("First: Told before.");
+  });
+
+  it("refuses to narrate a place without facts instead of inventing them", async () => {
+    db.tables.guide_places[0].description = null;
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "no_facts" });
+    expect(runAiPrompt).not.toHaveBeenCalled();
+    expect(db.rpcCalls.some((c) => c.fn === "guide_release_generation")).toBe(true);
+  });
+
+  it("answers busy while another narration is being generated, and stops at the session limit", async () => {
+    db.rpc.guide_claim_generation = { data: false, error: null };
+    expect((await narrate({ sessionId: SESSION, kind: "curious" })).status).toBe(409);
+    db.rpc.guide_claim_generation = { data: null, error: { message: "guide_session_limit" } };
+    const res = await narrate({ sessionId: SESSION, kind: "curious" });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "session_limit" });
+    expect(runAiPrompt).not.toHaveBeenCalled();
+  });
+
+  it("answers 429 over the daily quota and frees the session", async () => {
+    db.rpc.consume_ai_quota = { data: [{ allowed: false, used: 40, remaining: 0 }], error: null };
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(429);
+    expect(runAiPrompt).not.toHaveBeenCalled();
+    expect(db.rpcCalls.some((c) => c.fn === "guide_release_generation")).toBe(true);
+  });
+
+  it("still shares the transcript when speech fails", async () => {
+    synthesizeSpeech.mockRejectedValue(new Error("tts down"));
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ audio: false });
+    expect(db.uploads).toHaveLength(0);
+    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({ p_audio_path: null, p_duration_ms: null });
+  });
+
+  it("frees the session when the AI fails or replies badly", async () => {
+    runAiPrompt.mockRejectedValueOnce(new Error("down"));
+    expect((await narrate({ sessionId: SESSION, kind: "curious" })).status).toBe(503);
+    runAiPrompt.mockResolvedValueOnce("not json");
+    expect((await narrate({ sessionId: SESSION, kind: "curious" })).status).toBe(502);
+    expect(db.rpcCalls.filter((c) => c.fn === "guide_release_generation")).toHaveLength(2);
+    expect(db.rpcCalls.some((c) => c.fn === "guide_publish_narration")).toBe(false);
+  });
+
+  it("requires a registered member and a live session", async () => {
+    db.user = null;
+    expect((await narrate({ sessionId: SESSION, kind: "intro" })).status).toBe(401);
+    db.user = { id: "guest", is_anonymous: true };
+    expect((await narrate({ sessionId: SESSION, kind: "intro" })).status).toBe(401);
+    db.user = { id: "host" };
+    expect((await narrate({ sessionId: "33333333-3333-4333-8333-333333333333", kind: "intro" })).status).toBe(404);
+    expect((await narrate({ sessionId: SESSION, kind: "story" })).status).toBe(400);
+    db.tables.guide_sessions[0].status = "ended";
+    expect((await narrate({ sessionId: SESSION, kind: "intro" })).status).toBe(409);
+  });
+});
+
+describe("POST /api/guide/places", () => {
+  const found = [{
+    external_place_id: "wikipedia:es:1", name: "Sample Tower", latitude: 40.001, longitude: -3.001, category: "tower",
+    description: "Facts.", source_url: "https://es.wikipedia.org/wiki/Sample", importance: 0.7,
+  }];
+
+  it("finds places around the host, caches them and returns their ids without storing the position", async () => {
+    wiki.searchNearbyPlaces.mockResolvedValue(found);
+    const res = await places({ sessionId: SESSION, lat: 40, lon: -3, speed: 1 });
+    expect(res.status).toBe(200);
+    expect(wiki.searchNearbyPlaces).toHaveBeenCalledWith("es", 40, -3, 600);
+    const body = await res.json();
+    expect(body.places).toEqual([{ id: "place-0", name: "Sample Tower", latitude: 40.001, longitude: -3.001, category: "tower", importance: 0.7 }]);
+    expect(body.attribution).toBe("Wikipedia");
+    expect(db.upserts[0][0]).not.toHaveProperty("importance");
+    expect(JSON.stringify(db.upserts)).not.toContain('"lat":40,');
+  });
+
+  it("is for the host of a live session only", async () => {
+    db.user = { id: "friend" };
+    expect((await places({ sessionId: SESSION, lat: 40, lon: -3 })).status).toBe(403);
+    db.user = { id: "host" };
+    expect((await places({ sessionId: SESSION, lat: 200, lon: -3 })).status).toBe(400);
+    wiki.searchNearbyPlaces.mockRejectedValue(new Error("down"));
+    expect((await places({ sessionId: SESSION, lat: 40, lon: -3 })).status).toBe(502);
+  });
+});
