@@ -109,6 +109,7 @@ import { activitiesForPerson } from "@/lib/activity-participants";
 import { loadItineraryPerson, saveItineraryPerson, type ItineraryPerson } from "@/lib/trip-people";
 import { WalletView } from "@/components/WalletView";
 import { ExpensesView } from "@/components/expenses/ExpensesView";
+import { GuideView } from "@/components/guide/GuideView";
 import { expensesIntentHref, payersLabel, personNamer } from "@/components/expenses/expense-ui";
 import { useTripExpenses } from "@/hooks/use-trip-expenses";
 import { useTripRealtime } from "@/hooks/use-trip-realtime";
@@ -2362,6 +2363,13 @@ export function TripView() {
       {section === "expenses" && activeTrip && (
         <div className="max-w-3xl mx-auto px-4 pt-6 pb-28 md:px-5 md:pt-8">
           <ExpensesView tripId={activeTrip.id} ownerId={activeTrip.userId} currency={tripCurrency} isDraft={activeTripIsDraft} />
+        </div>
+      )}
+
+      {/* GUIDE SECTION */}
+      {section === "guide" && activeTrip && (
+        <div className="max-w-3xl mx-auto px-4 pt-6 pb-28 md:px-5 md:pt-8">
+          <GuideView tripId={activeTrip.id} isDraft={activeTripIsDraft} />
         </div>
       )}
 

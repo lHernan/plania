@@ -108,6 +108,17 @@ AI calls go to an OpenAI-compatible chat completions endpoint:
 - `AI_FALLBACK_API_URL`, `AI_FALLBACK_API_KEY`, `AI_FALLBACK_MODEL`: optional second provider, used only when the primary ends with 429 or 5xx.
 - `AI_MODEL_FAST`, `AI_FALLBACK_MODEL_FAST`: optional cheaper models for simple tasks (packing list, QR/barcode detection). When unset, those tasks use `AI_MODEL` / `AI_FALLBACK_MODEL`.
 
+## Tachao Guide (shared tour guide)
+
+The Guide section of a trip is a live AI tour guide for the whole group: the host's phone finds nearby places, Tachi tells a short story about one of them, and every member hears the same audio at the same second.
+
+- Database: run `src/lib/guide_migration.sql` in the Supabase SQL Editor (after `packing_items_migration.sql`), then re-run `src/lib/ai_usage_migration.sql` so the `guide` quota bucket (40 stories per user per day) exists. It creates the private `guide-audio` storage bucket and adds the guide tables to realtime.
+- `OPENAI_API_KEY`: required for the voice (OpenAI text to speech, server side only). `OPENAI_TTS_MODEL` is optional (default `gpt-4o-mini-tts`). Without the key, stories are still shared as text.
+- `SUPABASE_SERVICE_ROLE_KEY`: already required by sharing; the server uses it to cache places, store the MP3 and publish each story.
+- Places and facts come from Wikipedia (no key). The guide only narrates what the article says; a place without an article text is never narrated.
+- Story text uses the regular `AI_*` models.
+- Limits of the web platform: browsers stop the GPS when the screen locks or the app goes to the background, so the host keeps the guide screen open (a "keep the screen on" switch is offered where the browser supports it). Members keep hearing the current story while their screen is locked on most phones, but a new story may need the app in the foreground to start.
+
 ## Future Roadmap
 
 - Supabase sync and auth

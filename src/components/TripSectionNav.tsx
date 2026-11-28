@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CalendarDays, Luggage, Map as MapIcon, Receipt, Wallet, type LucideIcon } from "lucide-react";
+import { CalendarDays, Headphones, Luggage, Map as MapIcon, Receipt, Wallet, type LucideIcon } from "lucide-react";
 import { useI18n } from "@/components/I18nProvider";
 import { OVER_COVER_SURFACE } from "@/components/TripCover";
 import { parseTripPath, tripPath, TRIP_SECTIONS, type TripSection } from "@/lib/trip-routes";
@@ -11,6 +11,7 @@ const SECTION_ICONS: Record<TripSection, LucideIcon> = {
   itinerary: CalendarDays,
   expenses: Receipt,
   map: MapIcon,
+  guide: Headphones,
   wallet: Wallet,
   overview: Luggage,
 };
@@ -43,6 +44,7 @@ export function TripSectionNav({ tripId, variant, overCover = false }: { tripId:
     itinerary: t("section_itinerary"),
     expenses: t("section_expenses"),
     map: t("section_map"),
+    guide: t("section_guide"),
     wallet: t("section_wallet"),
     overview: t("section_overview"),
   };
@@ -57,7 +59,7 @@ export function TripSectionNav({ tripId, variant, overCover = false }: { tripId:
           : "hidden md:flex items-center gap-1 px-4 max-w-7xl mx-auto"
       }
     >
-      <ul className={isBar ? "grid grid-cols-5" : overCover ? "flex items-center gap-2 py-1.5" : "flex items-center gap-1"}>
+      <ul className={isBar ? "grid grid-cols-6" : overCover ? "flex items-center gap-2 py-1.5" : "flex items-center gap-1"}>
         {TRIP_SECTIONS.map((section) => {
           const Icon = SECTION_ICONS[section];
           const active = section === current;
@@ -69,7 +71,7 @@ export function TripSectionNav({ tripId, variant, overCover = false }: { tripId:
                 data-tour={TOUR_ANCHORS[section]}
                 className={
                   isBar
-                    ? `flex h-16 min-h-11 min-w-11 flex-col items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-primary)]/40 ${
+                    ? `flex h-16 min-h-11 min-w-11 flex-col items-center justify-center gap-1 px-0.5 text-[10px] font-bold uppercase tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-primary)]/40 ${
                         active ? "text-[var(--color-primary)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
                       }`
                     : overCover
@@ -86,7 +88,7 @@ export function TripSectionNav({ tripId, variant, overCover = false }: { tripId:
                 }
               >
                 <Icon size={isBar ? 20 : 16} aria-hidden="true" />
-                <span>{labels[section]}</span>
+                <span className={isBar ? "max-w-full truncate" : undefined}>{labels[section]}</span>
               </Link>
             </li>
           );
