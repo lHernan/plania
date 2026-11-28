@@ -81,7 +81,7 @@ export type GuidePlace = {
   source_url: string | null;
 };
 
-export type GuideParticipant = { session_id: string; user_id: string; joined_at: string; last_seen_at: string };
+export type GuideParticipant = { session_id: string; user_id: string; joined_at: string; last_seen_at: string; left_at: string | null };
 
 export function isGuideLanguage(value: unknown): value is GuideLanguage {
   return typeof value === "string" && (GUIDE_LANGUAGES as readonly string[]).includes(value);

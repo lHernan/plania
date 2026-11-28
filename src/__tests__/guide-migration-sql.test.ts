@@ -60,6 +60,17 @@ describe("guide migration", () => {
     expect(body).toContain("playback_started_at = CASE WHEN paused_position_ms IS NULL THEN playback_started_at ELSE v_now + interval '1 second' - make_interval(secs => paused_position_ms / 1000.0) END");
   });
 
+  it("marks a participant who leaves instead of deleting the row, so realtime never broadcasts a delete", () => {
+    expect(sql).not.toMatch(/DELETE FROM guide_participants/);
+    expect(sql).toContain("ALTER TABLE guide_participants ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ;");
+    expect(fn("guide_leave_session")).toContain("UPDATE guide_participants SET left_at = NOW() WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;");
+    expect(fn("guide_join_session")).toContain("ON CONFLICT (session_id, user_id) DO UPDATE SET last_seen_at = NOW(), left_at = NULL");
+    expect(fn("guide_heartbeat")).toContain("WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;");
+    for (const name of ["guide_take_over", "guide_claim_generation"]) {
+      expect(fn(name), name).toContain("SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL");
+    }
+  });
+
   it("hands the host role over only when the host left the trip or went silent", () => {
     const body = fn("guide_take_over");
     expect(body).toContain("FOR UPDATE");

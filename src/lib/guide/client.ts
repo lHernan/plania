@@ -55,7 +55,7 @@ export async function loadLiveSession(tripId: string): Promise<GuideResult<{ ses
     if (!session) return { ok: true, data: { session: null, narrations: [], participants: [] } };
     const [narrations, participants] = await Promise.all([
       supabase.from("guide_narrations").select("*").eq("session_id", session.id).order("sequence_number", { ascending: true }),
-      supabase.from("guide_participants").select("*").eq("session_id", session.id),
+      supabase.from("guide_participants").select("*").eq("session_id", session.id).is("left_at", null),
     ]);
     if (narrations.error || participants.error) return { ok: false, error: "failed" };
     return { ok: true, data: { session, narrations: (narrations.data ?? []) as GuideNarration[], participants: (participants.data ?? []) as GuideParticipant[] } };
