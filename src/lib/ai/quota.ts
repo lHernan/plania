@@ -18,6 +18,7 @@ export const AI_QUOTA_LIMITS = {
   summary: 10,
   caption: 50,
   shopping: 20,
+  guide: 40,
 } as const;
 
 export type AiQuotaBucket = keyof typeof AI_QUOTA_LIMITS;
