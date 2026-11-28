@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readingTimeMs } from "@/lib/guide/narration";
 import { estimateClockOffset, guideStatus, needsSeek, playbackAt, type PlaybackSession } from "@/lib/guide/sync";
 
 const T0 = Date.parse("2026-11-28T10:00:00.000Z");
@@ -41,6 +42,16 @@ describe("playbackAt", () => {
   it("is idle without a current narration, and keeps playing when the length is unknown", () => {
     expect(playbackAt(session({ current_narration_id: null }), 30_000, T0).state).toBe("idle");
     expect(playbackAt(session(), null, T0 + 600_000).state).toBe("playing");
+  });
+});
+
+describe("text-only narrations", () => {
+  it("end after their reading time, so the status and the automatic guide move on", () => {
+    const duration = readingTimeMs("word ".repeat(100));
+    expect(duration).toBe(40_000);
+    const after = playbackAt(session(), duration, T0 + 41_000);
+    expect(after.state).toBe("finished");
+    expect(guideStatus(session(), after.state)).toBe("listening");
   });
 });
 

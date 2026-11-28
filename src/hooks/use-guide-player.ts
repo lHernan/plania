@@ -55,6 +55,8 @@ export function useGuidePlayer(options: {
     const audio = getAudio();
     if (!audio) return;
     let cancelled = false;
+    // The previous file's length never applies to the next narration.
+    queueMicrotask(() => setMediaDurationMs(null));
     if (!path) {
       audio.pause();
       audio.removeAttribute("src");

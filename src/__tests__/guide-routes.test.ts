@@ -19,7 +19,7 @@ const PLACE = "22222222-2222-4222-8222-222222222222";
 const db = vi.hoisted(() => ({
   user: { id: "host" } as { id: string; is_anonymous?: boolean } | null,
   tables: {} as Record<string, Row[]>,
-  rpc: {} as Record<string, RpcResult>,
+  rpc: {} as Record<string, RpcResult | (() => RpcResult)>,
   rpcCalls: [] as Array<{ admin: boolean; fn: string; args: Record<string, unknown> }>,
   uploads: [] as Array<{ bucket: string; path: string }>,
   upserts: [] as Row[][],
@@ -65,7 +65,8 @@ function client(admin: boolean) {
     from: (table: string) => query(table),
     rpc: async (fn: string, args: Record<string, unknown>) => {
       db.rpcCalls.push({ admin, fn, args });
-      return db.rpc[fn] ?? { data: null, error: null };
+      const result = db.rpc[fn];
+      return (typeof result === "function" ? result() : result) ?? { data: null, error: null };
     },
     storage: {
       from: (bucket: string) => ({
@@ -137,7 +138,9 @@ describe("POST /api/guide/narrate", () => {
     expect(runAiPrompt).toHaveBeenCalledTimes(1);
     const [, user] = runAiPrompt.mock.calls[0];
     expect(user).toContain("Facts from the article.");
-    expect(user).toContain("Lunch at the market");
+    // An intro may be reused by any trip later: it never carries this trip's plans, name or stories.
+    expect(user).not.toContain("Lunch at the market");
+    expect(user).not.toContain("Weekend");
     expect(synthesizeSpeech).toHaveBeenCalledWith(expect.stringContaining("Look at the tower"), { voice: "coral", personality: "storyteller", language: "es" });
     expect(db.uploads).toHaveLength(1);
     expect(db.uploads[0].bucket).toBe("guide-audio");
@@ -232,7 +235,34 @@ describe("POST /api/guide/narrate", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ audio: false });
     expect(db.uploads).toHaveLength(0);
-    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({ p_audio_path: null, p_duration_ms: null });
+    const args = db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args;
+    expect(args).toMatchObject({ p_audio_path: null });
+    // A reading time, so the text-only story ends for everyone and the guide goes on.
+    const words = longText.trim().split(/\s+/).length;
+    expect(words).toBeGreaterThan(50);
+    expect(args?.p_duration_ms).toBe(Math.round((words / 2.5) * 1000));
+  });
+
+  it("connects curious facts and further stories with today's plan and earlier stories", async () => {
+    db.tables.guide_narrations.push({ id: "n0", session_id: SESSION, place_id: PLACE, kind: "intro", title: "First", narration_text: "Told before." });
+    const res = await narrate({ sessionId: SESSION, kind: "curious", localDate: "2026-11-28" });
+    expect(res.status).toBe(200);
+    const [, user] = runAiPrompt.mock.calls[0];
+    expect(user).toContain("Lunch at the market");
+    expect(user).toContain("Weekend");
+    expect(user).toContain("First: Told before.");
+  });
+
+  it("does not publish a second intro when another request told the place meanwhile", async () => {
+    db.rpc.guide_claim_generation = () => {
+      db.tables.guide_narrations.push({ id: "raced", session_id: SESSION, place_id: PLACE, kind: "intro" });
+      return { data: true, error: null };
+    };
+    const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "already_narrated", narrationId: "raced" });
+    expect(runAiPrompt).not.toHaveBeenCalled();
+    expect(db.rpcCalls.some((c) => c.fn === "guide_release_generation")).toBe(true);
   });
 
   it("frees the session when the AI fails or replies badly", async () => {

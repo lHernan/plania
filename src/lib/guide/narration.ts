@@ -82,6 +82,12 @@ function capAtSentence(text: string): string {
   return end > MIN_CHARS ? head.slice(0, end + 1) : head.trim();
 }
 
+/** Spoken length of a text-only story (about 2.5 words per second), so it ends for everyone. */
+export function readingTimeMs(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(1000, Math.round((words / 2.5) * 1000));
+}
+
 export function parseNarration(raw: string): ParsedNarration | null {
   const json = extractJsonObject<{ title?: unknown; text?: unknown }>(raw);
   if (!json || typeof json.title !== "string" || typeof json.text !== "string") return null;

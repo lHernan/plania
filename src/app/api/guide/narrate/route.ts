@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { runAiPrompt } from "@/lib/ai/provider";
 import { enforceAiQuota } from "@/lib/ai/quota";
 import { mp3DurationMs } from "@/lib/guide/mp3";
-import { buildNarrationPrompts, parseNarration } from "@/lib/guide/narration";
+import { buildNarrationPrompts, parseNarration, readingTimeMs } from "@/lib/guide/narration";
 import { synthesizeSpeech } from "@/lib/guide/tts";
 import { isNarrationKind, type GuideLanguage, type GuidePersonality, type GuideVoice, type NarrationKind } from "@/lib/guide/types";
 import { fetchArticleText } from "@/lib/guide/wikipedia";
@@ -50,6 +50,19 @@ async function todaysPlan(client: Client, tripId: string, localDate: string | nu
   return ((activities ?? []) as Array<{ title: string }>).map((activity) => activity.title).filter(Boolean).slice(0, 12);
 }
 
+/** The intro of this place already told in this session, if any. */
+async function toldIntro(client: Client, sessionId: string, placeId: string): Promise<string | null> {
+  const { data } = await client
+    .from("guide_narrations")
+    .select("id")
+    .eq("session_id", sessionId)
+    .eq("place_id", placeId)
+    .eq("kind", "intro")
+    .limit(1)
+    .maybeSingle();
+  return (data as { id: string } | null)?.id ?? null;
+}
+
 /** Which place the narration is about. */
 async function targetPlace(client: Client, session: SessionRow, kind: NarrationKind, placeId: string | null): Promise<string | null> {
   if (placeId) return placeId;
@@ -86,15 +99,8 @@ export async function POST(request: Request) {
   if (!placeTarget) return fail("no_place", 409);
 
   if (kind === "intro") {
-    const { data: told } = await supabase
-      .from("guide_narrations")
-      .select("id")
-      .eq("session_id", session.id)
-      .eq("place_id", placeTarget)
-      .eq("kind", "intro")
-      .limit(1)
-      .maybeSingle();
-    if (told) return fail("already_narrated", 409, { narrationId: (told as { id: string }).id });
+    const told = await toldIntro(supabase, session.id, placeTarget);
+    if (told) return fail("already_narrated", 409, { narrationId: told });
   }
 
   const { data: placeData } = await supabase
@@ -115,6 +121,15 @@ export async function POST(request: Request) {
   }
   if (claim.data !== true) return fail("busy", 409);
   const release = () => supabase.rpc("guide_release_generation", { p_session_id: session.id });
+
+  // Another request may have told this place between the first check and the claim.
+  if (kind === "intro") {
+    const told = await toldIntro(supabase, session.id, placeTarget);
+    if (told) {
+      await release();
+      return fail("already_narrated", 409, { narrationId: told });
+    }
+  }
 
   try {
     const admin = getServiceRoleSupabase();
@@ -162,11 +177,16 @@ export async function POST(request: Request) {
         return fail("no_facts", 422);
       }
 
-      const [{ data: previousData }, itinerary, { data: tripData }] = await Promise.all([
-        supabase.from("guide_narrations").select("title, narration_text").eq("session_id", session.id).order("sequence_number", { ascending: true }),
-        todaysPlan(supabase, session.trip_id, localDate),
-        supabase.from("trips").select("name").eq("id", session.trip_id).maybeSingle(),
-      ]);
+      // An intro may be reused by any later trip passing by, so it is told from the place alone:
+      // never this trip's plans, name or earlier stories. Curious facts and "more" are per session.
+      const tripContext = kind !== "intro";
+      const [{ data: previousData }, itinerary, { data: tripData }] = tripContext
+        ? await Promise.all([
+            supabase.from("guide_narrations").select("title, narration_text").eq("session_id", session.id).order("sequence_number", { ascending: true }),
+            todaysPlan(supabase, session.trip_id, localDate),
+            supabase.from("trips").select("name").eq("id", session.trip_id).maybeSingle(),
+          ])
+        : [{ data: null }, [] as string[], { data: null }];
       const previous = ((previousData ?? []) as Array<{ title: string; narration_text: string }>).map((row) => ({ title: row.title, text: row.narration_text }));
 
       let raw: string;
@@ -204,6 +224,8 @@ export async function POST(request: Request) {
       } catch (error) {
         console.error("Guide speech failed:", error instanceof Error ? error.message : "unknown error");
       }
+      // Text only (speech failed or not configured): it still ends, after its reading time.
+      if (!audioPath || !durationMs) durationMs = readingTimeMs(text);
     }
 
     const { data: narration, error: publishError } = await admin.rpc("guide_publish_narration", {
