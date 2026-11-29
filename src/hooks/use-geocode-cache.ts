@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { Activity } from "@/lib/types";
+import { authHeaders } from "@/lib/auth-headers";
 
 export type GeocodedLocation = { lat: number; lng: number };
 
@@ -50,7 +51,7 @@ export function useGeocodeCache() {
       try {
         const res = await fetch("/api/geocode", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await authHeaders(),
           body: JSON.stringify({
             locations: missing,
             city,

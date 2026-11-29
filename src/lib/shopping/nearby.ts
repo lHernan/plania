@@ -1,6 +1,7 @@
 import { haversineKm } from "@/lib/day-genius/context";
 import { placeMatchesKinds, shopKindsFor } from "@/lib/shopping/shop-kinds";
 import type { ShoppingItem } from "@/lib/types";
+import { authHeaders } from "@/lib/auth-headers";
 
 /**
  * Finds shops near the traveler that sell the kinds of things on the shopping list.
@@ -45,7 +46,7 @@ const distanceM = (from: Position, to: Position) => Math.round((haversineKm({ la
 async function searchKinds(kinds: string[], at: Position, limit: number): Promise<{ places: NearbyPlace[]; attribution: string | null }> {
   const response = await fetch("/api/places/nearby", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: await authHeaders(),
     body: JSON.stringify({ lat: at.lat, lon: at.lon, radius_m: SEARCH_RADIUS_M, limit, categories: kinds.join(",") }),
   });
   const data = (await response.json()) as { places?: Partial<NearbyPlace>[]; attribution?: string | null };
