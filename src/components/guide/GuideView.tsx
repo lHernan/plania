@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Compass, FastForward, Headphones, HelpCircle, LogOut, MapPin, Navigation, Pause, Play, RotateCcw, Sparkles,
+  Camera, Compass, FastForward, Headphones, HelpCircle, LogOut, MapPin, Navigation, Pause, Play, RotateCcw, Sparkles,
   Square, Star, Sun, Users, Volume2, VolumeX, WifiOff,
 } from "lucide-react";
 import { useI18n } from "@/components/I18nProvider";
@@ -13,9 +13,10 @@ import { useGuideHost } from "@/hooks/use-guide-host";
 import { useGuidePlayer } from "@/hooks/use-guide-player";
 import { HOST_STALE_MS, useGuideSession } from "@/hooks/use-guide-session";
 import {
-  controlSession, joinSession, leaveSession, loadFavorites, requestNarration, setFavorite, startSession, takeOverSession,
+  controlSession, explainPhoto, joinSession, leaveSession, loadFavorites, requestNarration, setFavorite, startSession, takeOverSession,
   updateSettings, type GuideError,
 } from "@/lib/guide/client";
+import { photoToJpegDataUrl } from "@/lib/guide/photo-image";
 import { guideStatus } from "@/lib/guide/sync";
 import {
   GUIDE_INTENSITIES, GUIDE_LANGUAGES, GUIDE_MODES, GUIDE_PERSONALITIES, GUIDE_VOICES, type GuideSettings, type NarrationKind,
@@ -176,6 +177,30 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
     let result = await requestNarration(session.id, kind, kind === "intro" && isHost ? host.decision?.current?.id : undefined);
     // Already told here: tell more instead.
     if (!result.ok && result.error === "already_narrated") result = await requestNarration(session.id, "more");
+    setBusy(false);
+    setMessage(result.ok ? null : errorText(result.error));
+  }
+
+  /** The host photographs what they want explained: a known nearby place is told from its article. */
+  async function explainPhotoFile(file: File) {
+    if (!session) return;
+    setBusy(true);
+    setMessage(t("guide_photo_looking"));
+    const image = await photoToJpegDataUrl(file);
+    if (!image) {
+      setBusy(false);
+      setMessage(t("guide_photo_unreadable"));
+      return;
+    }
+    const identified = await explainPhoto(session.id, image, host.position);
+    let result: Awaited<ReturnType<typeof requestNarration>> = identified.ok ? { ok: true, data: null } : identified;
+    const place = identified.ok ? identified.data.place : null;
+    if (place) {
+      setMessage(t("guide_photo_found", { place: place.name }));
+      result = await requestNarration(session.id, "intro", place.id);
+      // Already told here: tell more about it instead.
+      if (!result.ok && result.error === "already_narrated") result = await requestNarration(session.id, "more", place.id);
+    }
     setBusy(false);
     setMessage(result.ok ? null : errorText(result.error));
   }
@@ -348,7 +373,7 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
             </>
           )}
         </div>
-        <div className="grid gap-2 sm:grid-cols-3">
+        <div className={`grid gap-2 ${isHost ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}>
           <button type="button" className={secondaryButton} disabled={busy || !isOnline} onClick={() => void ask("intro")}>
             <HelpCircle size={16} aria-hidden="true" />
             {t("guide_ask_what")}
@@ -361,6 +386,25 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
             <Star size={16} aria-hidden="true" />
             {t("guide_ask_more")}
           </button>
+          {isHost && (
+            // A file input with capture opens the rear camera on phones and a file picker elsewhere.
+            <label className={`${secondaryButton} cursor-pointer ${busy || !isOnline ? "pointer-events-none opacity-50" : ""}`}>
+              <Camera size={16} aria-hidden="true" />
+              {t("guide_ask_photo")}
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="sr-only"
+                disabled={busy || !isOnline}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file) void explainPhotoFile(file);
+                }}
+              />
+            </label>
+          )}
         </div>
         {message && <p role="status" className="text-sm font-bold text-[var(--color-text-secondary)]">{message}</p>}
         {!isOnline && <p className="text-sm text-[var(--color-text-muted)]">{t("guide_error_offline")}</p>}

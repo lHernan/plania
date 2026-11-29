@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mp3DurationMs } from "@/lib/guide/mp3";
 import { buildNarrationPrompts, parseNarration, type NarrationContext } from "@/lib/guide/narration";
 import { synthesizeSpeech, TtsError } from "@/lib/guide/tts";
-import { fetchArticleText, geosearchUrl, importanceFromLength, parseGeosearch, searchNearbyPlaces } from "@/lib/guide/wikipedia";
+import {
+  fetchArticleText, geosearchUrl, importanceFromLength, parseGeosearch, placeSearchUrl, searchNearbyPlaces, searchPlaceByName,
+} from "@/lib/guide/wikipedia";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -60,6 +62,20 @@ describe("wikipedia discovery", () => {
     const places = await searchNearbyPlaces("es", 40, -3, 600);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(places[0].external_place_id).toBe("wikipedia:en:11");
+  });
+
+  it("finds a landmark's geotagged article by name, in the guide language or else in English", async () => {
+    const url = new URL(placeSearchUrl("es", "Auditorio de Tenerife"));
+    expect(url.searchParams.get("generator")).toBe("search");
+    expect(url.searchParams.get("gsrsearch")).toBe("Auditorio de Tenerife");
+    const fetchMock = vi.fn(async (requested: string) => {
+      const body = requested.includes("es.wikipedia") ? { query: { pages: [{ pageid: 3, title: "Not a place" }] } } : geosearchResponse;
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // The Spanish hit has no coordinates, so it is not a place: English answers.
+    expect((await searchPlaceByName("es", "Sample Tower"))?.external_place_id).toBe("wikipedia:en:11");
+    expect(await searchPlaceByName("es", "  ")).toBeNull();
   });
 
   it("reads the article text of a place, capped", async () => {

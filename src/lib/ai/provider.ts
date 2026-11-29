@@ -158,7 +158,7 @@ export async function runAiVision(systemPrompt: string, userPrompt: string, imag
 }
 
 /** Sends one text part plus several images (e.g. scanned PDF pages) in a single user message. */
-export async function runAiVisionPages(systemPrompt: string, userPrompt: string, imageUris: string[]) {
+export async function runAiVisionPages(systemPrompt: string, userPrompt: string, imageUris: string[], options: AiRequestOptions = {}) {
   return runAiMessages([
     { role: "system", content: systemPrompt },
     {
@@ -168,5 +168,5 @@ export async function runAiVisionPages(systemPrompt: string, userPrompt: string,
         ...imageUris.map((url) => ({ type: "image_url" as const, image_url: { url } })),
       ],
     },
-  ], { timeoutMs: LONG_REPLY_TIMEOUT_MS });
+  ], { timeoutMs: LONG_REPLY_TIMEOUT_MS, ...options });
 }

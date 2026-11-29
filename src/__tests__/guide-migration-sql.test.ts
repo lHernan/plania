@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { GUIDE_LANGUAGES, GUIDE_PERSONALITIES, GUIDE_SESSION_NARRATION_LIMIT, GUIDE_VOICES } from "@/lib/guide/types";
+import { GUIDE_LANGUAGES, GUIDE_PERSONALITIES, GUIDE_SESSION_NARRATION_LIMIT, GUIDE_VOICES, NARRATION_KINDS } from "@/lib/guide/types";
 
 // SQL cannot run here: these checks pin the invariants of the hand-run migration as text.
 const sql = readFileSync(path.resolve(__dirname, "../lib/guide_migration.sql"), "utf8")
@@ -102,6 +102,10 @@ describe("guide migration", () => {
     const voices = sql.match(/voice TEXT NOT NULL DEFAULT 'coral' CHECK \(voice IN \(([^)]*)\)\)/)![1];
     expect(new Set(voices.replace(/'/g, "").split(", "))).toEqual(new Set(GUIDE_VOICES));
     expect(sql).toContain(`personality IN (${GUIDE_PERSONALITIES.map((p) => `'${p}'`).join(", ")})`);
+    const kinds = `kind IN (${[...NARRATION_KINDS, "photo"].map((k) => `'${k}'`).join(", ")})`;
+    expect(sql).toContain(`CHECK (${kinds})`);
+    // Existing databases get the widened check too, not only new tables.
+    expect(sql).toContain(`ADD CONSTRAINT guide_narrations_kind_check CHECK (${kinds})`);
   });
 
   it("publishes sessions, narrations and participants to realtime", () => {

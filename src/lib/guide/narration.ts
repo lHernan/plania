@@ -20,12 +20,12 @@ export type NarrationContext = {
 
 export type ParsedNarration = { title: string; text: string };
 
-const LANGUAGE_NAMES: Record<GuideLanguage, string> = {
+export const LANGUAGE_NAMES: Record<GuideLanguage, string> = {
   es: "Spanish (natural spoken Spanish; address the group in the plural)",
   en: "English (natural spoken English; address the group as a whole)",
 };
 
-const PERSONALITIES: Record<GuidePersonality, string> = {
+export const PERSONALITIES: Record<GuidePersonality, string> = {
   storyteller: "a warm, curious storyteller who loves surprising stories and builds a little suspense",
   historian: "a passionate historian who makes the past feel alive, precise but never dry",
   comedian: "a witty, playful guide with light humour, who never mocks the place or its people",
@@ -36,6 +36,12 @@ const KIND_TASKS: Record<NarrationKind, string> = {
   curious: "Tell the group one surprising or little-known fact from the source, with its context.",
   more: "The group asked for more about this place: tell a different story from the source, one not told yet in <previous>.",
 };
+
+/**
+ * Reasoning models think inside this budget before writing: a story needs ~300 tokens, but
+ * gemini-3.5-flash spends 1,100-2,000 thinking, and at 1,500 its JSON came back cut off.
+ */
+export const NARRATION_MAX_TOKENS = 4000;
 
 const MIN_CHARS = 200;
 const MAX_CHARS = 2400;

@@ -19,7 +19,8 @@
 --   - guide_narrations: each narration is generated once, stored with its MP3 in the PRIVATE
 --     bucket 'guide-audio' at '<session id>/<narration id>.mp3', and shared by everyone. An
 --     'intro' narration of a place may be reused by later sessions with the same language,
---     voice and personality (same file, no new AI or speech call).
+--     voice and personality (same file, no new AI or speech call). A 'photo' narration tells
+--     what the host photographed when no nearby place matches it: no place, never reused.
 --   - guide_events: an append-only log of what happened in a session.
 --   - guide_favorites: stories a member saved.
 --   - RPCs: the ONLY way to start, join, control and hand over a session. Only the host
@@ -85,7 +86,7 @@ CREATE TABLE IF NOT EXISTS guide_narrations (
   id UUID PRIMARY KEY,
   session_id UUID NOT NULL REFERENCES guide_sessions(id) ON DELETE CASCADE,
   place_id UUID REFERENCES guide_places(id) ON DELETE SET NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('intro', 'curious', 'more')),
+  kind TEXT NOT NULL CONSTRAINT guide_narrations_kind_check CHECK (kind IN ('intro', 'curious', 'more', 'photo')),
   title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
   narration_text TEXT NOT NULL CHECK (char_length(narration_text) BETWEEN 1 AND 6000),
   -- NULL when speech failed: the group still gets the transcript.
@@ -102,6 +103,10 @@ CREATE TABLE IF NOT EXISTS guide_narrations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (session_id, sequence_number)
 );
+
+-- Databases created before 'photo' existed: widen the kind check (it only accepts more values).
+ALTER TABLE guide_narrations DROP CONSTRAINT IF EXISTS guide_narrations_kind_check;
+ALTER TABLE guide_narrations ADD CONSTRAINT guide_narrations_kind_check CHECK (kind IN ('intro', 'curious', 'more', 'photo'));
 
 CREATE INDEX IF NOT EXISTS idx_guide_narrations_reuse ON guide_narrations(place_id, language, voice, personality, kind);
 

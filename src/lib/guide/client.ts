@@ -168,6 +168,38 @@ export async function requestNarration(sessionId: string, kind: NarrationKind, p
   }
 }
 
+const PHOTO_ERRORS: Record<string, GuideError> = {
+  busy: "busy",
+  session_limit: "session_limit",
+  session_ended: "session_ended",
+  not_host: "not_host",
+};
+
+/**
+ * Sends the host's photo (a downscaled JPEG data URL) to be identified. A recognised nearby place
+ * comes back to be narrated from its article; otherwise the server already shared what it shows.
+ */
+export async function explainPhoto(
+  sessionId: string,
+  image: string,
+  position?: { lat: number; lon: number } | null,
+): Promise<GuideResult<{ place: { id: string; name: string } | null }>> {
+  if (offline()) return { ok: false, error: "offline" };
+  try {
+    const response = await fetch("/api/guide/photo", {
+      method: "POST",
+      headers: await authHeaders(),
+      body: JSON.stringify({ sessionId, image, ...(position ? { lat: position.lat, lon: position.lon } : {}) }),
+    });
+    if (await isAiQuotaExceeded(response)) return { ok: false, error: "quota_exceeded" };
+    const body = (await response.json().catch(() => null)) as { error?: string; place?: { id: string; name: string } } | null;
+    if (!response.ok) return { ok: false, error: PHOTO_ERRORS[body?.error ?? ""] ?? "failed" };
+    return { ok: true, data: { place: body?.place ?? null } };
+  } catch {
+    return { ok: false, error: "failed" };
+  }
+}
+
 /** A short-lived link to a narration's MP3 (the storage policy checks membership). */
 export async function audioUrl(path: string): Promise<string | null> {
   try {

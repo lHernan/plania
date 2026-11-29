@@ -2,9 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { runAiPrompt } from "@/lib/ai/provider";
 import { enforceAiQuota } from "@/lib/ai/quota";
-import { mp3DurationMs } from "@/lib/guide/mp3";
-import { buildNarrationPrompts, parseNarration, readingTimeMs } from "@/lib/guide/narration";
-import { synthesizeSpeech } from "@/lib/guide/tts";
+import { buildNarrationPrompts, NARRATION_MAX_TOKENS, parseNarration } from "@/lib/guide/narration";
+import { speakNarration } from "@/lib/guide/speak";
 import { isNarrationKind, type GuideLanguage, type GuidePersonality, type GuideVoice, type NarrationKind } from "@/lib/guide/types";
 import { fetchArticleText } from "@/lib/guide/wikipedia";
 import { getAuthClient, getServiceRoleSupabase } from "@/lib/supabase-server";
@@ -200,7 +199,8 @@ export async function POST(request: Request) {
           itinerary,
           tripName: (tripData as { name?: string } | null)?.name ?? null,
         });
-        raw = await runAiPrompt(prompts.system, prompts.user, { maxTokens: 1500 });
+        // The group is waiting in front of the place: the fast model tells it in ~1 s instead of 8-20 s.
+        raw = await runAiPrompt(prompts.system, prompts.user, { maxTokens: NARRATION_MAX_TOKENS, tier: "fast" });
       } catch {
         await release();
         return fail("ai_unavailable", 503);
@@ -213,19 +213,12 @@ export async function POST(request: Request) {
       title = parsed.title;
       text = parsed.text;
 
-      // Speech failing never loses the story: the group still gets the transcript.
-      try {
-        const audio = await synthesizeSpeech(text, { voice: session.voice, personality: session.personality, language: session.language });
-        const path = `${session.id}/${narrationId}.mp3`;
-        const { error: uploadError } = await admin.storage.from("guide-audio").upload(path, audio, { contentType: "audio/mpeg", upsert: false });
-        if (uploadError) throw new Error(uploadError.message);
-        audioPath = path;
-        durationMs = mp3DurationMs(audio);
-      } catch (error) {
-        console.error("Guide speech failed:", error instanceof Error ? error.message : "unknown error");
-      }
-      // Text only (speech failed or not configured): it still ends, after its reading time.
-      if (!audioPath || !durationMs) durationMs = readingTimeMs(text);
+      ({ audioPath, durationMs } = await speakNarration(
+        admin,
+        { sessionId: session.id, narrationId },
+        text,
+        { voice: session.voice, personality: session.personality, language: session.language },
+      ));
     }
 
     const { data: narration, error: publishError } = await admin.rpc("guide_publish_narration", {
