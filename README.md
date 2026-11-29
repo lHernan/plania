@@ -106,7 +106,8 @@ AI calls go to an OpenAI-compatible chat completions endpoint:
 
 - `AI_API_URL`, `AI_API_KEY`, `AI_MODEL`: primary provider. `AI_MODEL` is a comma-separated list tried in order; the next model is tried only after a network error, 408, 429 or 5xx (any other 4xx, such as an unknown model, stops the list).
 - `AI_FALLBACK_API_URL`, `AI_FALLBACK_API_KEY`, `AI_FALLBACK_MODEL`: optional second provider, used only when the primary ends with 429 or 5xx.
-- `AI_MODEL_FAST`, `AI_FALLBACK_MODEL_FAST`: optional cheaper models for simple tasks (packing list, QR/barcode detection). When unset, those tasks use `AI_MODEL` / `AI_FALLBACK_MODEL`.
+- `AI_MODEL_FAST`, `AI_FALLBACK_MODEL_FAST`: optional cheaper models for simple tasks (packing list, QR/barcode detection, guide stories). When unset, those tasks use `AI_MODEL` / `AI_FALLBACK_MODEL`.
+- Reasoning models (such as `gemini-3.5-flash`) think inside the output token budget, so they are slower and need a larger budget than plain models.
 
 ## Tachao Guide (shared tour guide)
 
@@ -116,7 +117,8 @@ The Guide section of a trip is a live AI tour guide for the whole group: the hos
 - `OPENAI_API_KEY`: required for the voice (OpenAI text to speech, server side only). `OPENAI_TTS_MODEL` is optional (default `gpt-4o-mini-tts`). Without the key, stories are still shared as text.
 - `SUPABASE_SERVICE_ROLE_KEY`: already required by sharing; the server uses it to cache places, store the MP3 and publish each story.
 - Places and facts come from Wikipedia (no key). The guide only narrates what the article says; a place without an article text is never narrated.
-- Story text uses the regular `AI_*` models.
+- Story text uses the fast models (`AI_MODEL_FAST`, else `AI_MODEL`), so the group is not kept waiting.
+- Explain a photo (host only): the host photographs what they want explained. The regular vision model (`AI_MODEL`) only identifies it, among the Wikipedia articles within 1 km or as a well-known landmark looked up on Wikipedia by name, and the story is then told from that article. Without an article, Tachi describes only what the photo shows and says it has no verified information. The photo and the position are used for that one request and never stored. The model in `AI_MODEL` must accept images.
 - Limits of the web platform: browsers stop the GPS when the screen locks or the app goes to the background, so the host keeps the guide screen open (a "keep the screen on" switch is offered where the browser supports it). Members keep hearing the current story while their screen is locked on most phones, but a new story may need the app in the foreground to start.
 
 ## Future Roadmap

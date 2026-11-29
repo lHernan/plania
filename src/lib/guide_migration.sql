@@ -12,12 +12,15 @@
 --     location; the session keeps the place the group is at and the next one, NEVER coordinates.
 --     Playback is a shared clock: playback_started_at is the server time at which second 0 of
 --     the current narration plays, so every device computes the same position.
---   - guide_participants: who joined a session and when they were last seen. Who is connected and
---     listening right now travels through Realtime presence, not this table.
+--   - guide_participants: who joined a session, when they were last seen and when they left.
+--     Leaving marks left_at instead of deleting the row: Realtime cannot apply RLS to deletes and
+--     would broadcast the row's keys to every subscriber. Who is connected and listening right
+--     now travels through Realtime presence, not this table.
 --   - guide_narrations: each narration is generated once, stored with its MP3 in the PRIVATE
 --     bucket 'guide-audio' at '<session id>/<narration id>.mp3', and shared by everyone. An
 --     'intro' narration of a place may be reused by later sessions with the same language,
---     voice and personality (same file, no new AI or speech call).
+--     voice and personality (same file, no new AI or speech call). A 'photo' narration tells
+--     what the host photographed when no nearby place matches it: no place, never reused.
 --   - guide_events: an append-only log of what happened in a session.
 --   - guide_favorites: stories a member saved.
 --   - RPCs: the ONLY way to start, join, control and hand over a session. Only the host
@@ -74,14 +77,16 @@ CREATE TABLE IF NOT EXISTS guide_participants (
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  left_at TIMESTAMPTZ,
   PRIMARY KEY (session_id, user_id)
 );
+ALTER TABLE guide_participants ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS guide_narrations (
   id UUID PRIMARY KEY,
   session_id UUID NOT NULL REFERENCES guide_sessions(id) ON DELETE CASCADE,
   place_id UUID REFERENCES guide_places(id) ON DELETE SET NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('intro', 'curious', 'more')),
+  kind TEXT NOT NULL CONSTRAINT guide_narrations_kind_check CHECK (kind IN ('intro', 'curious', 'more', 'photo')),
   title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
   narration_text TEXT NOT NULL CHECK (char_length(narration_text) BETWEEN 1 AND 6000),
   -- NULL when speech failed: the group still gets the transcript.
@@ -98,6 +103,10 @@ CREATE TABLE IF NOT EXISTS guide_narrations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (session_id, sequence_number)
 );
+
+-- Databases created before 'photo' existed: widen the kind check (it only accepts more values).
+ALTER TABLE guide_narrations DROP CONSTRAINT IF EXISTS guide_narrations_kind_check;
+ALTER TABLE guide_narrations ADD CONSTRAINT guide_narrations_kind_check CHECK (kind IN ('intro', 'curious', 'more', 'photo'));
 
 CREATE INDEX IF NOT EXISTS idx_guide_narrations_reuse ON guide_narrations(place_id, language, voice, personality, kind);
 
@@ -257,7 +266,8 @@ $$;
 REVOKE ALL ON FUNCTION guide_start_session(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION guide_start_session(UUID, TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;
 
--- Joins a live session (again after a reconnection: only last_seen_at moves).
+-- Joins a live session (again after a reconnection: only last_seen_at moves; after leaving,
+-- left_at clears).
 CREATE OR REPLACE FUNCTION guide_join_session(p_session_id UUID)
 RETURNS VOID
 LANGUAGE plpgsql
@@ -268,16 +278,19 @@ DECLARE
   v_uid UUID := auth.uid();
   v_trip UUID;
   v_new BOOLEAN;
+  v_was_gone BOOLEAN;
 BEGIN
   SELECT trip_id INTO v_trip FROM guide_sessions WHERE id = p_session_id AND status <> 'ended';
   IF v_trip IS NULL OR v_uid IS NULL OR NOT is_trip_member(v_trip, v_uid) THEN
     RAISE EXCEPTION 'guide_forbidden' USING ERRCODE = '42501';
   END IF;
 
+  SELECT left_at IS NOT NULL INTO v_was_gone FROM guide_participants
+  WHERE session_id = p_session_id AND user_id = v_uid;
   INSERT INTO guide_participants (session_id, user_id) VALUES (p_session_id, v_uid)
-  ON CONFLICT (session_id, user_id) DO UPDATE SET last_seen_at = NOW()
+  ON CONFLICT (session_id, user_id) DO UPDATE SET last_seen_at = NOW(), left_at = NULL
   RETURNING (xmax = 0) INTO v_new;
-  IF v_new THEN
+  IF v_new OR v_was_gone THEN
     PERFORM guide_log(p_session_id, 'participant_joined');
   END IF;
 END;
@@ -304,7 +317,7 @@ BEGIN
   IF v_host = v_uid THEN
     RAISE EXCEPTION 'guide_host_must_end' USING ERRCODE = 'P0001';
   END IF;
-  DELETE FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid;
+  UPDATE guide_participants SET left_at = NOW() WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;
   IF FOUND THEN
     PERFORM guide_log(p_session_id, 'participant_left');
   END IF;
@@ -445,7 +458,7 @@ BEGIN
     RAISE EXCEPTION 'guide_forbidden' USING ERRCODE = '42501';
   END IF;
 
-  UPDATE guide_participants SET last_seen_at = NOW() WHERE session_id = p_session_id AND user_id = v_uid;
+  UPDATE guide_participants SET last_seen_at = NOW() WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'guide_not_joined' USING ERRCODE = 'P0001';
   END IF;
@@ -481,7 +494,7 @@ DECLARE
 BEGIN
   SELECT * INTO v_session FROM guide_sessions WHERE id = p_session_id AND status <> 'ended' FOR UPDATE;
   IF v_session.id IS NULL OR v_uid IS NULL OR NOT is_trip_member(v_session.trip_id, v_uid)
-    OR NOT EXISTS (SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid) THEN
+    OR NOT EXISTS (SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL) THEN
     RAISE EXCEPTION 'guide_forbidden' USING ERRCODE = '42501';
   END IF;
   IF v_session.host_user_id = v_uid THEN
@@ -521,7 +534,7 @@ DECLARE
 BEGIN
   SELECT * INTO v_session FROM guide_sessions WHERE id = p_session_id AND status <> 'ended' FOR UPDATE;
   IF v_session.id IS NULL OR v_uid IS NULL OR NOT is_trip_member(v_session.trip_id, v_uid)
-    OR NOT EXISTS (SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid) THEN
+    OR NOT EXISTS (SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL) THEN
     RAISE EXCEPTION 'guide_forbidden' USING ERRCODE = '42501';
   END IF;
   IF (SELECT count(*) FROM guide_narrations WHERE session_id = p_session_id) >= 60 THEN

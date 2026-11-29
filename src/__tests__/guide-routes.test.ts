@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // S2, S4, S5, S9, S12 (odd/tasks/tachao-guide.md): places come from the source, narrations are
 // generated once on the server from those facts only, spoken by OpenAI and shared by publishing.
-vi.mock("@/lib/ai/provider", () => ({ runAiPrompt: vi.fn() }));
+vi.mock("@/lib/ai/provider", () => ({ runAiPrompt: vi.fn(), runAiVisionPages: vi.fn() }));
 vi.mock("@/lib/guide/tts", async (original) => ({ ...(await original<typeof import("@/lib/guide/tts")>()), synthesizeSpeech: vi.fn() }));
 vi.mock("@/lib/guide/wikipedia", async (original) => ({
   ...(await original<typeof import("@/lib/guide/wikipedia")>()),
   searchNearbyPlaces: vi.fn(),
+  searchPlaceByName: vi.fn(),
   fetchArticleText: vi.fn(),
 }));
 
@@ -84,16 +85,18 @@ vi.mock("@/lib/supabase-server", () => ({
   getServiceRoleSupabase: () => client(true),
 }));
 
-const { runAiPrompt } = vi.mocked(await import("@/lib/ai/provider"));
+const { runAiPrompt, runAiVisionPages } = vi.mocked(await import("@/lib/ai/provider"));
 const { synthesizeSpeech } = vi.mocked(await import("@/lib/guide/tts"));
 const wiki = vi.mocked(await import("@/lib/guide/wikipedia"));
 const narrateRoute = await import("@/app/api/guide/narrate/route");
 const placesRoute = await import("@/app/api/guide/places/route");
+const photoRoute = await import("@/app/api/guide/photo/route");
 
 const post = (url: string, body: unknown) =>
   new Request(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer t" }, body: JSON.stringify(body) });
 const narrate = (body: unknown) => narrateRoute.POST(post("http://x/api/guide/narrate", body));
 const places = (body: unknown) => placesRoute.POST(post("http://x/api/guide/places", body));
+const photo = (body: unknown) => photoRoute.POST(post("http://x/api/guide/photo", body));
 
 /** One MPEG-1 Layer III frame (128 kbps, 44.1 kHz) repeated: a valid MP3 of known length. */
 function mp3(frames: number) {
@@ -136,8 +139,11 @@ describe("POST /api/guide/narrate", () => {
     const res = await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE, localDate: "2026-11-28" });
     expect(res.status).toBe(200);
     expect(runAiPrompt).toHaveBeenCalledTimes(1);
-    const [, user] = runAiPrompt.mock.calls[0];
+    const [, user, aiOptions] = runAiPrompt.mock.calls[0];
     expect(user).toContain("Facts from the article.");
+    // The fast model, so the group is not kept waiting; reasoning models think inside the
+    // budget, and 1,500 cut their JSON off (a 502 for the group).
+    expect(aiOptions).toEqual({ maxTokens: 4000, tier: "fast" });
     // An intro may be reused by any trip later: it never carries this trip's plans, name or stories.
     expect(user).not.toContain("Lunch at the market");
     expect(user).not.toContain("Weekend");
@@ -312,5 +318,94 @@ describe("POST /api/guide/places", () => {
     expect((await places({ sessionId: SESSION, lat: 200, lon: -3 })).status).toBe(400);
     wiki.searchNearbyPlaces.mockRejectedValue(new Error("down"));
     expect((await places({ sessionId: SESSION, lat: 40, lon: -3 })).status).toBe(502);
+  });
+});
+
+describe("POST /api/guide/photo", () => {
+  const image = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+  const nearby = (name: string, lat: number, id: number) => ({
+    external_place_id: `wikipedia:es:${id}`, name, latitude: lat, longitude: -3, category: "monument",
+    description: `Facts about ${name}.`, source_url: null, importance: 0.5,
+  });
+
+  it("identifies a nearby article in the photo, caches it and hands it to the narration from its article", async () => {
+    // Farther first: the candidates reach the model nearest first.
+    wiki.searchNearbyPlaces.mockResolvedValue([nearby("Far Fountain", 40.002, 2), nearby("Near Statue", 40.0001, 1)]);
+    runAiVisionPages.mockResolvedValue(JSON.stringify({ match: 2 }));
+    const res = await photo({ sessionId: SESSION, image, lat: 40, lon: -3 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ place: { id: "place-0", name: "Far Fountain" } });
+    expect(wiki.searchNearbyPlaces).toHaveBeenCalledWith("es", 40, -3, 1000);
+    const [, userPrompt, images, options] = runAiVisionPages.mock.calls[0];
+    expect(userPrompt).toContain("1. Near Statue (monument)\n2. Far Fountain (monument)");
+    expect(images).toEqual([image]);
+    // A hanging model must not keep the group waiting a minute; a thinking one must not be cut off.
+    expect(options).toEqual({ timeoutMs: 25_000, maxTokens: 4000 });
+    expect(db.upserts[0][0]).toMatchObject({ external_place_id: "wikipedia:es:2", description: "Facts about Far Fountain." });
+    // Nothing is told yet and the session is free for the narration request.
+    expect(db.rpcCalls.map((c) => c.fn)).not.toContain("guide_publish_narration");
+    expect(db.rpcCalls.map((c) => c.fn)).toContain("guide_release_generation");
+    expect(synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it("tells only what the photo shows when no article matches, and shares it with everyone", async () => {
+    runAiVisionPages.mockResolvedValue(JSON.stringify({ match: null, title: "A blue shop", text: longText }));
+    const res = await photo({ sessionId: SESSION, image });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ audio: true });
+    // No position: no lookup, no candidates.
+    expect(wiki.searchNearbyPlaces).not.toHaveBeenCalled();
+    expect(runAiVisionPages.mock.calls[0][1]).toContain("none");
+    expect(runAiVisionPages.mock.calls[0][0]).toContain("ONLY what is visible");
+    expect(db.uploads[0].bucket).toBe("guide-audio");
+    const args = db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args;
+    expect(args).toMatchObject({ p_kind: "photo", p_place_id: null, p_title: "A blue shop", p_requested_by: "host" });
+    expect(args?.p_audio_path).toBe(db.uploads[0].path);
+  });
+
+  it("looks up a recognised landmark that is not nearby on Wikipedia and narrates it from its article", async () => {
+    wiki.searchNearbyPlaces.mockResolvedValue([nearby("Near Statue", 40.0001, 1)]);
+    runAiVisionPages.mockResolvedValue(JSON.stringify({ match: null, landmark: "Auditorio de Tenerife", title: "A white wave", text: longText }));
+    wiki.searchPlaceByName.mockResolvedValue(nearby("Auditorio de Tenerife", 28.456, 9));
+    const res = await photo({ sessionId: SESSION, image, lat: 40, lon: -3 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ place: { id: "place-0", name: "Auditorio de Tenerife" } });
+    expect(wiki.searchPlaceByName).toHaveBeenCalledWith("es", "Auditorio de Tenerife");
+    expect(db.upserts[0][0]).toMatchObject({ external_place_id: "wikipedia:es:9", description: "Facts about Auditorio de Tenerife." });
+    // The visual description is dropped: the article tells the story.
+    expect(db.rpcCalls.map((c) => c.fn)).not.toContain("guide_publish_narration");
+    expect(db.rpcCalls.map((c) => c.fn)).toContain("guide_release_generation");
+  });
+
+  it("falls back to what the photo shows when the recognised landmark has no article", async () => {
+    runAiVisionPages.mockResolvedValue(JSON.stringify({ match: null, landmark: "Some Unknown Hall", title: "A white wave", text: longText }));
+    wiki.searchPlaceByName.mockResolvedValue(null);
+    const res = await photo({ sessionId: SESSION, image });
+    expect(res.status).toBe(200);
+    expect(db.upserts).toHaveLength(0);
+    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({ p_kind: "photo", p_place_id: null, p_title: "A white wave" });
+  });
+
+  it("frees the session when the reply is unusable, including a match outside the candidates", async () => {
+    wiki.searchNearbyPlaces.mockResolvedValue([nearby("Near Statue", 40.0001, 1)]);
+    runAiVisionPages.mockResolvedValue(JSON.stringify({ match: 5 }));
+    expect((await photo({ sessionId: SESSION, image, lat: 40, lon: -3 })).status).toBe(502);
+    runAiVisionPages.mockRejectedValue(new Error("down"));
+    expect((await photo({ sessionId: SESSION, image })).status).toBe(503);
+    expect(db.rpcCalls.filter((c) => c.fn === "guide_release_generation")).toHaveLength(2);
+    expect(db.upserts).toHaveLength(0);
+  });
+
+  it("is for the registered host of a live session, with a JPEG photo, one generation at a time", async () => {
+    db.user = { id: "friend" };
+    expect((await photo({ sessionId: SESSION, image })).status).toBe(403);
+    db.user = { id: "host", is_anonymous: true };
+    expect((await photo({ sessionId: SESSION, image })).status).toBe(401);
+    db.user = { id: "host" };
+    expect((await photo({ sessionId: SESSION, image: "data:image/png;base64,AAAA" })).status).toBe(400);
+    expect((await photo({ sessionId: SESSION })).status).toBe(400);
+    db.rpc.guide_claim_generation = { data: false, error: null };
+    expect((await photo({ sessionId: SESSION, image })).status).toBe(409);
+    expect(runAiVisionPages).not.toHaveBeenCalled();
   });
 });

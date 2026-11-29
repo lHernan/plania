@@ -23,6 +23,8 @@ export type GuideIntensity = (typeof GUIDE_INTENSITIES)[number];
 /** intro: what this place is (reusable); curious: one surprising fact; more: the story goes on. */
 export const NARRATION_KINDS = ["intro", "curious", "more"] as const;
 export type NarrationKind = (typeof NARRATION_KINDS)[number];
+/** photo: what the host photographed, when no nearby article matches it (only what is visible). */
+export type StoredNarrationKind = NarrationKind | "photo";
 
 export type GuideSessionStatus = "active" | "paused" | "ended";
 export type HostActivity = "locating" | "searching" | "listening" | "unavailable";
@@ -59,7 +61,7 @@ export type GuideNarration = {
   id: string;
   session_id: string;
   place_id: string | null;
-  kind: NarrationKind;
+  kind: StoredNarrationKind;
   title: string;
   narration_text: string;
   audio_path: string | null;
@@ -81,7 +83,7 @@ export type GuidePlace = {
   source_url: string | null;
 };
 
-export type GuideParticipant = { session_id: string; user_id: string; joined_at: string; last_seen_at: string };
+export type GuideParticipant = { session_id: string; user_id: string; joined_at: string; last_seen_at: string; left_at: string | null };
 
 export function isGuideLanguage(value: unknown): value is GuideLanguage {
   return typeof value === "string" && (GUIDE_LANGUAGES as readonly string[]).includes(value);

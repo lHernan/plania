@@ -55,7 +55,7 @@ export async function loadLiveSession(tripId: string): Promise<GuideResult<{ ses
     if (!session) return { ok: true, data: { session: null, narrations: [], participants: [] } };
     const [narrations, participants] = await Promise.all([
       supabase.from("guide_narrations").select("*").eq("session_id", session.id).order("sequence_number", { ascending: true }),
-      supabase.from("guide_participants").select("*").eq("session_id", session.id),
+      supabase.from("guide_participants").select("*").eq("session_id", session.id).is("left_at", null),
     ]);
     if (narrations.error || participants.error) return { ok: false, error: "failed" };
     return { ok: true, data: { session, narrations: (narrations.data ?? []) as GuideNarration[], participants: (participants.data ?? []) as GuideParticipant[] } };
@@ -163,6 +163,38 @@ export async function requestNarration(sessionId: string, kind: NarrationKind, p
     if (response.ok) return { ok: true, data: null };
     const body = (await response.json().catch(() => null)) as { error?: string; narrationId?: string } | null;
     return { ok: false, error: NARRATE_ERRORS[body?.error ?? ""] ?? "failed", narrationId: body?.narrationId };
+  } catch {
+    return { ok: false, error: "failed" };
+  }
+}
+
+const PHOTO_ERRORS: Record<string, GuideError> = {
+  busy: "busy",
+  session_limit: "session_limit",
+  session_ended: "session_ended",
+  not_host: "not_host",
+};
+
+/**
+ * Sends the host's photo (a downscaled JPEG data URL) to be identified. A recognised nearby place
+ * comes back to be narrated from its article; otherwise the server already shared what it shows.
+ */
+export async function explainPhoto(
+  sessionId: string,
+  image: string,
+  position?: { lat: number; lon: number } | null,
+): Promise<GuideResult<{ place: { id: string; name: string } | null }>> {
+  if (offline()) return { ok: false, error: "offline" };
+  try {
+    const response = await fetch("/api/guide/photo", {
+      method: "POST",
+      headers: await authHeaders(),
+      body: JSON.stringify({ sessionId, image, ...(position ? { lat: position.lat, lon: position.lon } : {}) }),
+    });
+    if (await isAiQuotaExceeded(response)) return { ok: false, error: "quota_exceeded" };
+    const body = (await response.json().catch(() => null)) as { error?: string; place?: { id: string; name: string } } | null;
+    if (!response.ok) return { ok: false, error: PHOTO_ERRORS[body?.error ?? ""] ?? "failed" };
+    return { ok: true, data: { place: body?.place ?? null } };
   } catch {
     return { ok: false, error: "failed" };
   }

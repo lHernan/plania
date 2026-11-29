@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { GUIDE_LANGUAGES, GUIDE_PERSONALITIES, GUIDE_SESSION_NARRATION_LIMIT, GUIDE_VOICES } from "@/lib/guide/types";
+import { GUIDE_LANGUAGES, GUIDE_PERSONALITIES, GUIDE_SESSION_NARRATION_LIMIT, GUIDE_VOICES, NARRATION_KINDS } from "@/lib/guide/types";
 
 // SQL cannot run here: these checks pin the invariants of the hand-run migration as text.
 const sql = readFileSync(path.resolve(__dirname, "../lib/guide_migration.sql"), "utf8")
@@ -60,6 +60,17 @@ describe("guide migration", () => {
     expect(body).toContain("playback_started_at = CASE WHEN paused_position_ms IS NULL THEN playback_started_at ELSE v_now + interval '1 second' - make_interval(secs => paused_position_ms / 1000.0) END");
   });
 
+  it("marks a participant who leaves instead of deleting the row, so realtime never broadcasts a delete", () => {
+    expect(sql).not.toMatch(/DELETE FROM guide_participants/);
+    expect(sql).toContain("ALTER TABLE guide_participants ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ;");
+    expect(fn("guide_leave_session")).toContain("UPDATE guide_participants SET left_at = NOW() WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;");
+    expect(fn("guide_join_session")).toContain("ON CONFLICT (session_id, user_id) DO UPDATE SET last_seen_at = NOW(), left_at = NULL");
+    expect(fn("guide_heartbeat")).toContain("WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL;");
+    for (const name of ["guide_take_over", "guide_claim_generation"]) {
+      expect(fn(name), name).toContain("SELECT 1 FROM guide_participants WHERE session_id = p_session_id AND user_id = v_uid AND left_at IS NULL");
+    }
+  });
+
   it("hands the host role over only when the host left the trip or went silent", () => {
     const body = fn("guide_take_over");
     expect(body).toContain("FOR UPDATE");
@@ -91,6 +102,10 @@ describe("guide migration", () => {
     const voices = sql.match(/voice TEXT NOT NULL DEFAULT 'coral' CHECK \(voice IN \(([^)]*)\)\)/)![1];
     expect(new Set(voices.replace(/'/g, "").split(", "))).toEqual(new Set(GUIDE_VOICES));
     expect(sql).toContain(`personality IN (${GUIDE_PERSONALITIES.map((p) => `'${p}'`).join(", ")})`);
+    const kinds = `kind IN (${[...NARRATION_KINDS, "photo"].map((k) => `'${k}'`).join(", ")})`;
+    expect(sql).toContain(`CHECK (${kinds})`);
+    // Existing databases get the widened check too, not only new tables.
+    expect(sql).toContain(`ADD CONSTRAINT guide_narrations_kind_check CHECK (${kinds})`);
   });
 
   it("publishes sessions, narrations and participants to realtime", () => {

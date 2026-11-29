@@ -98,6 +98,30 @@ export async function searchNearbyPlaces(lang: GuideLanguage, lat: number, lon: 
   return parseGeosearch(await getJson(geosearchUrl("en", lat, lon, radius)), "en");
 }
 
+export function placeSearchUrl(lang: string, name: string): string {
+  const url = apiUrl(lang);
+  url.searchParams.set("generator", "search");
+  url.searchParams.set("gsrsearch", name);
+  url.searchParams.set("gsrlimit", "1");
+  url.searchParams.set("prop", "coordinates|description|extracts|info");
+  url.searchParams.set("exintro", "1");
+  url.searchParams.set("explaintext", "1");
+  url.searchParams.set("inprop", "url");
+  return url.toString();
+}
+
+/**
+ * The article of a landmark recognised by name (from a photo), in the guide language or else in
+ * English. Only geotagged articles count, so a person, a film or a concept never becomes a place.
+ */
+export async function searchPlaceByName(lang: GuideLanguage, name: string): Promise<DiscoveredPlace | null> {
+  const query = name.trim().slice(0, 200);
+  if (!query) return null;
+  const [place] = parseGeosearch(await getJson(placeSearchUrl(lang, query)), lang);
+  if (place || lang === "en") return place ?? null;
+  return parseGeosearch(await getJson(placeSearchUrl("en", query)), "en")[0] ?? null;
+}
+
 /** The plain text of a place's article (capped), for stories beyond its introduction. */
 export async function fetchArticleText(externalPlaceId: string): Promise<string | null> {
   const match = /^wikipedia:([a-z]{2,3}):(\d+)$/.exec(externalPlaceId);
