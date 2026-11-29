@@ -104,8 +104,11 @@ Sharing a trip by email calls the `notify-trip-share` Edge Function, which only 
 
 AI calls go to an OpenAI-compatible chat completions endpoint:
 
-- `AI_API_URL`, `AI_API_KEY`, `AI_MODEL`: primary provider. `AI_MODEL` is a comma-separated list tried in order; the next model is tried only after a network error, 408, 429 or 5xx (any other 4xx, such as an unknown model, stops the list).
-- `AI_FALLBACK_API_URL`, `AI_FALLBACK_API_KEY`, `AI_FALLBACK_MODEL`: optional second provider, used only when the primary ends with 429 or 5xx.
+- `AI_API_URL`, `AI_API_KEY`, `AI_MODEL`: primary provider. `AI_MODEL` is a comma-separated list tried in order; the next model is tried after a network error, a timeout, 408, 429, 5xx or a reply cut off by the token limit (any other 4xx, such as an unknown model, stops the list).
+- `AI_FALLBACK_API_URL`, `AI_FALLBACK_API_KEY`, `AI_FALLBACK_MODEL`: optional second provider, used when every primary model failed in one of those ways.
+- One request never takes longer than 90 seconds overall: each model gets its own timeout or what is left of that deadline, whichever is shorter.
+- Models that refuse `max_tokens` or a custom `temperature` (OpenAI reasoning models such as `gpt-6-luna`) are retried with `max_completion_tokens` or the default temperature, and the server remembers it for that model.
+- Every call logs one line, `AI <host> <model> <status> <ms> finish=<reason> tokens=<prompt>/<completion>`, without the prompt or the reply, to see which model answered and how long it took.
 - `AI_MODEL_FAST`, `AI_FALLBACK_MODEL_FAST`: optional cheaper models for simple tasks (packing list, QR/barcode detection, guide stories). When unset, those tasks use `AI_MODEL` / `AI_FALLBACK_MODEL`.
 - Reasoning models (such as `gemini-3.5-flash`) think inside the output token budget, so they are slower and need a larger budget than plain models.
 
