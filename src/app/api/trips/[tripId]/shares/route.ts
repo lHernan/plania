@@ -10,6 +10,7 @@
 import { NextResponse } from "next/server";
 import { getAuthClient, getServiceRoleSupabase } from "@/lib/supabase-server";
 import type { TripShareUser } from "@/lib/types";
+import { emailsByIds } from "@/lib/share/users";
 
 export async function GET(
   request: Request,
@@ -60,13 +61,11 @@ export async function GET(
 
     // Fetch user emails via admin client (batch)
     const adminSupabase = getServiceRoleSupabase();
-    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers();
+    const { emails: userMap, error: usersError } = await emailsByIds(adminSupabase, sharesData.map((row) => row.shared_with));
 
     if (usersError) {
       return NextResponse.json({ error: "Error obteniendo usuarios" }, { status: 500 });
     }
-
-    const userMap = new Map(usersData.users.map((u) => [u.id, u.email ?? ""]));
 
     const shares: TripShareUser[] = sharesData.map((row) => ({
       userId: row.shared_with,
