@@ -60,6 +60,12 @@ describe("guide migration", () => {
     expect(body).toContain("playback_started_at = CASE WHEN paused_position_ms IS NULL THEN playback_started_at ELSE v_now + interval '1 second' - make_interval(secs => paused_position_ms / 1000.0) END");
   });
 
+  it("restarts the current story from second 0 for everyone, also after it finished", () => {
+    const body = fn("guide_control");
+    const restart = body.slice(body.indexOf("ELSIF p_action = 'restart'"), body.indexOf("ELSIF p_action = 'skip'"));
+    expect(restart).toContain("IF v_session.current_narration_id IS NOT NULL THEN UPDATE guide_sessions SET status = 'active', playback_started_at = v_now + interval '1 second', paused_position_ms = NULL, version = version + 1");
+  });
+
   it("marks a participant who leaves instead of deleting the row, so realtime never broadcasts a delete", () => {
     expect(sql).not.toMatch(/DELETE FROM guide_participants/);
     expect(sql).toContain("ALTER TABLE guide_participants ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ;");

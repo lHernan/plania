@@ -376,6 +376,17 @@ BEGIN
       WHERE id = p_session_id RETURNING * INTO v_session;
       PERFORM guide_log(p_session_id, 'resumed');
     END IF;
+  ELSIF p_action = 'restart' THEN
+    -- The current story again from second 0 for everyone (after it finished, or from a pause).
+    IF v_session.current_narration_id IS NOT NULL THEN
+      UPDATE guide_sessions SET
+        status = 'active',
+        playback_started_at = v_now + interval '1 second',
+        paused_position_ms = NULL,
+        version = version + 1
+      WHERE id = p_session_id RETURNING * INTO v_session;
+      PERFORM guide_log(p_session_id, 'resumed');
+    END IF;
   ELSIF p_action = 'skip' THEN
     UPDATE guide_sessions SET
       current_narration_id = NULL, playback_started_at = NULL, paused_position_ms = NULL,
