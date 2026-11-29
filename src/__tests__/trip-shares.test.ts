@@ -19,8 +19,9 @@ describe("Viajes Compartidos API", () => {
   const mockInvitee = { id: "user-456", email: "invitado@test.com" };
   const mockTrip = { id: "trip-123", user_id: "user-123", name: "Viaje a París" };
 
-  let mockSupabaseClient: any;
-  let mockAdminClient: any;
+  type Mock = ReturnType<typeof vi.fn>;
+  let mockSupabaseClient: { auth: { getUser: Mock }; from: Mock };
+  let mockAdminClient: { auth: { admin: Record<string, Mock> } };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -55,8 +56,8 @@ describe("Viajes Compartidos API", () => {
       },
     };
 
-    vi.mocked(getAuthClient).mockReturnValue(mockSupabaseClient);
-    (getServiceRoleSupabase as any).mockReturnValue(mockAdminClient);
+    vi.mocked(getAuthClient).mockReturnValue(mockSupabaseClient as never);
+    vi.mocked(getServiceRoleSupabase).mockReturnValue(mockAdminClient as never);
   });
 
   describe("POST /api/trips/[tripId]/share", () => {

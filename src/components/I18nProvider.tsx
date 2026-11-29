@@ -20,6 +20,8 @@ export const I18nProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     const saved = localStorage.getItem("app_lang");
     if (saved && (saved === "en" || saved === "es")) {
+      // localStorage is read after hydration so the server render ("es") matches the first client render.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setLangState(saved);
     }
     // No saved preference → keep "es" (the initial state)

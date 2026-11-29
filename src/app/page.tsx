@@ -34,6 +34,8 @@ export default function Home() {
 
   const today = format(new Date(), "yyyy-MM-dd");
 
+  // Client-only content renders after hydration, so server and first client render match.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { setIsMounted(true); }, []);
 
   const showToast = (msg: string, type: "success" | "error" = "success") => {
