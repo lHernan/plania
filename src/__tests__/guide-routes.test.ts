@@ -188,12 +188,15 @@ describe("POST /api/guide/narrate", () => {
     expect(runAiPrompt).not.toHaveBeenCalled();
   });
 
-  it("lets any participant ask about the current place, but only the host pick a place", async () => {
+  it("lets only the host ask for stories, which spend AI and speech credits", async () => {
     db.user = { id: "friend" };
-    expect((await narrate({ sessionId: SESSION, kind: "intro", placeId: PLACE })).status).toBe(403);
-    const res = await narrate({ sessionId: SESSION, kind: "curious" });
-    expect(res.status).toBe(200);
-    expect(db.rpcCalls.find((c) => c.fn === "guide_publish_narration")?.args).toMatchObject({ p_place_id: PLACE, p_kind: "curious", p_requested_by: "friend" });
+    for (const body of [{ kind: "intro", placeId: PLACE }, { kind: "curious" }, { kind: "more" }]) {
+      const res = await narrate({ sessionId: SESSION, ...body });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ error: "not_host" });
+    }
+    expect(db.rpcCalls.find((c) => c.fn === "guide_claim_generation")).toBeUndefined();
+    expect(runAiPrompt).not.toHaveBeenCalled();
   });
 
   it("tells more from the full article about the place of the current narration", async () => {

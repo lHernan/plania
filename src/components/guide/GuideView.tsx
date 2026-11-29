@@ -390,7 +390,8 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
             </>
           )}
         </div>
-        <div className={`grid gap-2 ${isHost ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}>
+        {isHost && (
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <button type="button" className={secondaryButton} disabled={busy || !isOnline} onClick={() => void ask("intro")}>
             <HelpCircle size={16} aria-hidden="true" />
             {t("guide_ask_what")}
@@ -403,9 +404,8 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
             <Star size={16} aria-hidden="true" />
             {t("guide_ask_more")}
           </button>
-          {isHost && (
-            // A file input with capture opens the rear camera on phones and a file picker elsewhere.
-            <label className={`${secondaryButton} cursor-pointer ${busy || !isOnline ? "pointer-events-none opacity-50" : ""}`}>
+          {/* A file input with capture opens the rear camera on phones and a file picker elsewhere. */}
+          <label className={`${secondaryButton} cursor-pointer ${busy || !isOnline ? "pointer-events-none opacity-50" : ""}`}>
               <Camera size={16} aria-hidden="true" />
               {t("guide_ask_photo")}
               <input
@@ -421,8 +421,8 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
                 }}
               />
             </label>
-          )}
         </div>
+        )}
         {message && <p role="status" className="text-sm font-bold text-[var(--color-text-secondary)]">{message}</p>}
         {!isOnline && <p className="text-sm text-[var(--color-text-muted)]">{t("guide_error_offline")}</p>}
       </section>

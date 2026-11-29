@@ -92,7 +92,8 @@ export async function POST(request: Request) {
   const session = sessionData as SessionRow | null;
   if (!session) return fail("session_not_found", 404);
   if (session.status === "ended") return fail("session_ended", 409);
-  if (placeId && session.host_user_id !== user.id) return fail("not_host", 403);
+  // Every story spends AI and speech credits, so only the host asks for one (members listen).
+  if (session.host_user_id !== user.id) return fail("not_host", 403);
 
   const placeTarget = await targetPlace(supabase, session, kind, placeId);
   if (!placeTarget) return fail("no_place", 409);
