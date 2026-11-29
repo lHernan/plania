@@ -1529,7 +1529,7 @@ export function TripView() {
       // Reverse-geocode to fill in the city name
       if (activeDay) {
         try {
-          const res = await fetch(`/api/geocode?lat=${lat}&lng=${lng}`);
+          const res = await fetch(`/api/geocode?lat=${lat}&lng=${lng}`, { headers: await authHeaders() });
           if (res.ok) {
             const data = (await res.json()) as { city: string | null };
             if (data.city) {

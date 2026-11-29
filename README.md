@@ -121,6 +121,7 @@ The Guide section of a trip is a live AI tour guide for the whole group: the hos
 - `SUPABASE_SERVICE_ROLE_KEY`: already required by sharing; the server uses it to cache places, store the MP3 and publish each story.
 - Places and facts come from Wikipedia (no key). The guide only narrates what the article says; a place without an article text is never narrated.
 - Story text uses the fast models (`AI_MODEL_FAST`, else `AI_MODEL`), so the group is not kept waiting.
+- Only the host asks for stories (every new one spends AI and speech credits); members listen. Each new story counts toward the host's daily `guide` quota, and a session tells at most 60.
 - Explain a photo (host only): the host photographs what they want explained. The regular vision model (`AI_MODEL`) only identifies it, among the Wikipedia articles within 1 km or as a well-known landmark looked up on Wikipedia by name, and the story is then told from that article. Without an article, Tachi describes only what the photo shows and says it has no verified information. The photo and the position are used for that one request and never stored. The model in `AI_MODEL` must accept images.
 - Limits of the web platform: browsers stop the GPS when the screen locks or the app goes to the background, so the host keeps the guide screen open (a "keep the screen on" switch is offered where the browser supports it). Members keep hearing the current story while their screen is locked on most phones, but a new story may need the app in the foreground to start.
 

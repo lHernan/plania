@@ -234,16 +234,24 @@ describe("GuideView", () => {
     }
   });
 
-  it("does not give controls to other members, who can still ask Tachi", async () => {
+  it("does not give controls or story requests to other members", async () => {
     useAuthStore.setState({ user: { id: "friend", is_anonymous: false } } as never);
+    renderWithI18n(<GuideView tripId="trip" />);
+    expect(await screen.findByRole("button", { name: /Salir del guía/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pausar para todos" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Finalizar el guía/ })).toBeNull();
+    // Every story spends AI and speech credits: only the host asks for them.
+    for (const name of [/¿Qué estamos viendo\?/, /Cuéntanos algo curioso/, /Más historias/]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it("tells more when the host asks about a place already told", async () => {
     client.requestNarration.mockResolvedValueOnce({ ok: false, error: "already_narrated" });
     renderWithI18n(<GuideView tripId="trip" />);
     fireEvent.click(await screen.findByRole("button", { name: /¿Qué estamos viendo\?/ }));
-    expect(screen.queryByRole("button", { name: "Pausar para todos" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Finalizar el guía/ })).toBeNull();
-    // Already told here: Tachi tells more instead.
     await waitFor(() => expect(client.requestNarration).toHaveBeenCalledTimes(2));
-    expect(client.requestNarration.mock.calls[0]).toEqual([SESSION, "intro", undefined]);
+    expect(client.requestNarration.mock.calls[0].slice(0, 2)).toEqual([SESSION, "intro"]);
     expect(client.requestNarration.mock.calls[1]).toEqual([SESSION, "more"]);
   });
 

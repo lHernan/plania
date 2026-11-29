@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireSession } from "@/lib/auth/require-session";
 
 type NearbyPlacesRequest = {
   lat: number;
@@ -41,6 +42,9 @@ type GeoapifyFeatureCollection = {
 };
 
 export async function POST(request: Request) {
+  const session = await requireSession(request);
+  if (session.response) return session.response;
+
   try {
     const apiKey = process.env.GEOAPIFY_API_KEY;
     const body = (await request.json()) as NearbyPlacesRequest;

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireSession } from "@/lib/auth/require-session";
 
 type GeocodeRequest = {
   locations: string[];
@@ -57,6 +58,9 @@ async function resolveCity(
 }
 
 export async function POST(request: Request) {
+  const session = await requireSession(request);
+  if (session.response) return session.response;
+
   try {
     const apiKey = process.env.GEOAPIFY_API_KEY;
     const body = (await request.json()) as GeocodeRequest;
@@ -155,6 +159,9 @@ export async function POST(request: Request) {
  * GET /api/geocode?lat=41.39&lng=2.17
  */
 export async function GET(request: Request) {
+  const session = await requireSession(request);
+  if (session.response) return session.response;
+
   const apiKey = process.env.GEOAPIFY_API_KEY;
   const { searchParams } = new URL(request.url);
   const lat = parseFloat(searchParams.get("lat") ?? "");

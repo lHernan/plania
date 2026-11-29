@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/auth-headers", () => ({
+  authHeaders: async () => ({ "Content-Type": "application/json", Authorization: "Bearer guest-token" }),
+}));
+
 import { findNearbyForItems, nearbyAlerts } from "@/lib/shopping/nearby";
 import type { ShoppingItem } from "@/lib/types";
 
@@ -39,6 +44,8 @@ describe("findNearbyForItems", () => {
       ["/api/places/nearby", { lat: here.lat, lon: here.lon, radius_m: 1500, limit: 10, categories: "commercial.supermarket,commercial.marketplace" }],
       ["/api/places/nearby", { lat: here.lat, lon: here.lon, radius_m: 1500, limit: 10, categories: "commercial.gift_and_souvenir" }],
     ]);
+    // The route needs the session, guests included.
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: "Bearer guest-token" });
     expect(result.matches.mojo.map((m) => [m.name, m.distanceM])).toEqual([["Mercado de Santa Cruz", 90], ["Mercadona", 780]]);
     expect(result.matches.abuela.map((m) => m.name)).toEqual(["Artesanía Isla Bonita"]);
     expect(result.matches.done).toBeUndefined();

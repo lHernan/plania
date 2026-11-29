@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/supabase-server", () => ({
+  getAuthClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: "guest", is_anonymous: true } }, error: null }) } }),
+}));
+
 import { POST } from "@/app/api/places/nearby/route";
 
 const fetchMock = vi.fn();
