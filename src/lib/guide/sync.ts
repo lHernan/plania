@@ -41,6 +41,18 @@ export function needsSeek(currentMs: number, targetMs: number, tolerance = SYNC_
   return Math.abs(currentMs - targetMs) > tolerance;
 }
 
+export type MainAction = "pause" | "resume" | "restart";
+
+/**
+ * The host's big button. A finished story (or one paused after its end) plays again from the
+ * start for everyone; resuming it would land past the end and stay silent.
+ */
+export function hostMainAction(session: PlaybackSession, playback: Playback, durationMs: number | null): MainAction {
+  const pastEnd = durationMs !== null && (session.paused_position_ms ?? 0) >= durationMs;
+  if (session.current_narration_id && (playback.state === "finished" || (session.status === "paused" && pastEnd))) return "restart";
+  return session.status === "paused" ? "resume" : "pause";
+}
+
 export type GuideStatus = "paused" | "narrating" | "searching" | "listening" | "locating" | "unavailable";
 
 /** The state shown to everyone: the session first, then what the host's device is doing. */

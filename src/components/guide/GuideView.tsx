@@ -14,10 +14,10 @@ import { useGuidePlayer } from "@/hooks/use-guide-player";
 import { HOST_STALE_MS, useGuideSession } from "@/hooks/use-guide-session";
 import {
   controlSession, explainPhoto, joinSession, leaveSession, loadFavorites, requestNarration, setFavorite, startSession, takeOverSession,
-  updateSettings, type GuideError,
+  updateSettings, type ControlAction, type GuideError,
 } from "@/lib/guide/client";
 import { photoToJpegDataUrl } from "@/lib/guide/photo-image";
-import { guideStatus } from "@/lib/guide/sync";
+import { guideStatus, hostMainAction, type MainAction } from "@/lib/guide/sync";
 import {
   GUIDE_INTENSITIES, GUIDE_LANGUAGES, GUIDE_MODES, GUIDE_PERSONALITIES, GUIDE_VOICES, type GuideSettings, type NarrationKind,
 } from "@/lib/guide/types";
@@ -38,7 +38,9 @@ const chip = (selected: boolean) =>
       : "border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
   }`;
 
-const CONSENT_KEY = "tachao_guide_location_consent";
+const MAIN_ACTION_LABELS: Record<MainAction, string> = { pause: "guide_pause", resume: "guide_resume", restart: "guide_restart" };
+
+const CONSENT_KEY ="tachao_guide_location_consent";
 const DEFAULT_SETTINGS: Omit<GuideSettings, "language"> = { voice: "coral", personality: "storyteller", mode: "auto", intensity: "normal" };
 
 function readConsent(): boolean {
@@ -96,7 +98,14 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
     () => narrations.find((narration) => narration.id === session?.current_narration_id) ?? null,
     [narrations, session?.current_narration_id],
   );
-  const player = useGuidePlayer({ session, narration: currentNarration, clockOffset, listening: joined && listening });
+  const player = useGuidePlayer({
+    session,
+    narration: currentNarration,
+    clockOffset,
+    listening: joined && listening,
+    onSystemPause: () => setListening(false),
+    onSystemPlay: () => setListening(true),
+  });
 
   // Today's plan helps the guide pick and connect stories.
   const activeTrip = useItineraryStore((store) => store.activeTrip);
@@ -205,7 +214,7 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
     setMessage(result.ok ? null : errorText(result.error));
   }
 
-  async function control(action: "pause" | "resume" | "skip" | "end") {
+  async function control(action: ControlAction) {
     if (!session) return;
     if (action === "end" && !(await confirm({ message: t("guide_end_confirm"), confirmLabel: t("guide_end") }))) return;
     await run(() => controlSession(session.id, action, session.version));
@@ -267,6 +276,7 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
   }
 
   const status = guideStatus(session, player.playback.state);
+  const mainAction = hostMainAction(session, player.playback, player.durationMs);
   const currentPlace = session.current_place_id ? places[session.current_place_id]?.name : null;
   const nextPlace = session.next_place_id ? places[session.next_place_id]?.name : null;
   const listeners = presence.filter((entry) => entry.listening).length;
@@ -361,10 +371,17 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
                 type="button"
                 className="inline-flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-primary)] text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
                 disabled={busy}
-                aria-label={session.status === "paused" ? t("guide_resume") : t("guide_pause")}
-                onClick={() => void control(session.status === "paused" ? "resume" : "pause")}
+                aria-label={t(MAIN_ACTION_LABELS[mainAction])}
+                onClick={() => {
+                  // A tap: lets this phone play the story again (and turns listening back on).
+                  if (mainAction !== "pause") {
+                    player.unlock();
+                    setListening(true);
+                  }
+                  void control(mainAction);
+                }}
               >
-                {session.status === "paused" ? <Play size={28} aria-hidden="true" /> : <Pause size={28} aria-hidden="true" />}
+                {mainAction === "pause" ? <Pause size={28} aria-hidden="true" /> : <Play size={28} aria-hidden="true" />}
               </button>
               <button type="button" className={secondaryButton} disabled={busy || !currentNarration} onClick={() => void control("skip")} aria-label={t("guide_skip")}>
                 <FastForward size={18} aria-hidden="true" />

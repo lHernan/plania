@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readingTimeMs } from "@/lib/guide/narration";
-import { estimateClockOffset, guideStatus, needsSeek, playbackAt, type PlaybackSession } from "@/lib/guide/sync";
+import { estimateClockOffset, guideStatus, hostMainAction, needsSeek, playbackAt, type PlaybackSession } from "@/lib/guide/sync";
 
 const T0 = Date.parse("2026-11-28T10:00:00.000Z");
 
@@ -14,6 +14,28 @@ function session(overrides: Partial<PlaybackSession> = {}): PlaybackSession {
     ...overrides,
   };
 }
+
+describe("hostMainAction", () => {
+  const at = (s: PlaybackSession, elapsedMs: number) => playbackAt(s, 30_000, T0 + elapsedMs);
+
+  it("pauses a story that is playing and resumes a paused one", () => {
+    expect(hostMainAction(session(), at(session(), 10_000), 30_000)).toBe("pause");
+    const paused = session({ status: "paused", paused_position_ms: 12_000 });
+    expect(hostMainAction(paused, at(paused, 50_000), 30_000)).toBe("resume");
+  });
+
+  it("plays a finished story again from the start, also when it was paused after its end", () => {
+    expect(hostMainAction(session(), at(session(), 31_000), 30_000)).toBe("restart");
+    const pausedAfterEnd = session({ status: "paused", paused_position_ms: 45_000 });
+    expect(hostMainAction(pausedAfterEnd, at(pausedAfterEnd, 50_000), 30_000)).toBe("restart");
+  });
+
+  it("keeps pause and resume when there is no story yet", () => {
+    const empty = session({ current_narration_id: null, playback_started_at: null });
+    expect(hostMainAction(empty, at(empty, 0), null)).toBe("pause");
+    expect(hostMainAction({ ...empty, status: "paused" }, at({ ...empty, status: "paused" }, 0), null)).toBe("resume");
+  });
+});
 
 describe("estimateClockOffset", () => {
   it("measures how far the device clock is from the server, trusting the fastest round trip", () => {

@@ -203,6 +203,37 @@ describe("GuideView", () => {
     expect(screen.getByRole("button", { name: /Finalizar el guía/ })).toBeTruthy();
   });
 
+  it("plays a finished story again from the start for everyone instead of offering a pause", async () => {
+    backend.narrations = [narration("n1", 1)];
+    // Started 60 s ago, lasts 30 s: finished.
+    backend.session = liveSession({ current_narration_id: "n1", playback_started_at: new Date(Date.now() - 60_000).toISOString() });
+    renderWithI18n(<GuideView tripId="trip" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Escuchar de nuevo desde el inicio, para todos" }));
+    await waitFor(() => expect(client.controlSession).toHaveBeenCalledWith(SESSION, "restart", 3));
+    expect(screen.queryByRole("button", { name: "Pausar para todos" })).toBeNull();
+  });
+
+  it("stops this phone when the lock screen or headphones pause, and listens again on play", async () => {
+    const handlers = new Map<string, (() => void) | null>();
+    Object.defineProperty(navigator, "mediaSession", {
+      configurable: true,
+      value: { metadata: null, setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler) },
+    });
+    try {
+      renderWithI18n(<GuideView tripId="trip" />);
+      await screen.findByRole("button", { name: "Pausar para todos" });
+      fireEvent.click(screen.getByRole("button", { name: /Sonido desactivado/ }));
+      expect(screen.getByRole("button", { name: /Sonido activado/ }).getAttribute("aria-pressed")).toBe("true");
+      act(() => handlers.get("pause")?.());
+      expect(screen.getByRole("button", { name: /Sonido desactivado/ }).getAttribute("aria-pressed")).toBe("false");
+      act(() => handlers.get("play")?.());
+      expect(screen.getByRole("button", { name: /Sonido activado/ })).toBeTruthy();
+      expect(handlers.get("stop")).toBeTypeOf("function");
+    } finally {
+      delete (navigator as { mediaSession?: unknown }).mediaSession;
+    }
+  });
+
   it("does not give controls to other members, who can still ask Tachi", async () => {
     useAuthStore.setState({ user: { id: "friend", is_anonymous: false } } as never);
     client.requestNarration.mockResolvedValueOnce({ ok: false, error: "already_narrated" });

@@ -21,6 +21,10 @@ export function useGuidePlayer(options: {
   narration: GuideNarration | null;
   clockOffset: number;
   listening: boolean;
+  /** Lock screen, notification or headphone pause/stop: the device stops listening. */
+  onSystemPause?: () => void;
+  /** Lock screen, notification or headphone play: the device listens again, back in step. */
+  onSystemPlay?: () => void;
 }) {
   const { session, narration, clockOffset, listening } = options;
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -42,7 +46,9 @@ export function useGuidePlayer(options: {
 
   const durationMs = narration?.duration_ms ?? mediaDurationMs;
   const playback: Playback = session ? playbackAt(session, durationMs, now + clockOffset) : { state: "idle", positionMs: 0, startsInMs: 0 };
-  const replaying = Boolean(replayId && narration && replayId === narration.id);
+  // A replay belongs to one run of one narration: a restart for the group ends it.
+  const runKey = narration ? `${narration.id}@${session?.playback_started_at ?? ""}` : null;
+  const replaying = Boolean(replayId && replayId === runKey);
 
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), TICK_MS);
@@ -109,7 +115,9 @@ export function useGuidePlayer(options: {
       return;
     }
     if (replaying) {
-      if (audio.paused) play();
+      // The host's pause stops everyone, including a member replaying on their own.
+      if (playback.state === "paused") audio.pause();
+      else if (audio.paused) play();
       return;
     }
     if (playback.state === "playing") {
@@ -132,17 +140,51 @@ export function useGuidePlayer(options: {
     }
   }, [narration]);
 
+  // Without handlers the system pauses the element itself and the next sync tick plays it again,
+  // so the lock screen's pause would never stick. With them, it goes through `listening`.
+  const systemPause = useRef(options.onSystemPause);
+  const systemPlay = useRef(options.onSystemPlay);
+  useEffect(() => {
+    systemPause.current = options.onSystemPause;
+    systemPlay.current = options.onSystemPlay;
+  });
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const media = navigator.mediaSession;
+    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
+      ["pause", () => systemPause.current?.()],
+      ["stop", () => systemPause.current?.()],
+      ["play", () => systemPlay.current?.()],
+    ];
+    for (const [action, handler] of handlers) {
+      try {
+        media.setActionHandler(action, handler);
+      } catch {
+        // Action not supported by this browser.
+      }
+    }
+    return () => {
+      for (const [action] of handlers) {
+        try {
+          media.setActionHandler(action, null);
+        } catch {
+          // Action not supported by this browser.
+        }
+      }
+    };
+  }, []);
+
   useEffect(() => () => {
     audioRef.current?.pause();
   }, []);
 
   const replay = useCallback(() => {
     const audio = getAudio();
-    if (!audio || !narration) return;
-    setReplayId(narration.id);
+    if (!audio || !runKey) return;
+    setReplayId(runKey);
     audio.currentTime = 0;
     audio.play().catch(() => setIssue("blocked"));
-  }, [narration, getAudio]);
+  }, [runKey, getAudio]);
 
   const backToLive = useCallback(() => setReplayId(null), []);
 

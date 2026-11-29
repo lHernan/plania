@@ -79,7 +79,9 @@ export const joinSession = (sessionId: string) => rpc<null>("guide_join_session"
 export const leaveSession = (sessionId: string) => rpc<null>("guide_leave_session", { p_session_id: sessionId });
 export const takeOverSession = (sessionId: string) => rpc<GuideSession>("guide_take_over", { p_session_id: sessionId });
 
-export function controlSession(sessionId: string, action: "pause" | "resume" | "skip" | "end", expectedVersion?: number) {
+export type ControlAction = "pause" | "resume" | "restart" | "skip" | "end";
+
+export function controlSession(sessionId: string, action: ControlAction, expectedVersion?: number) {
   return rpc<GuideSession>("guide_control", { p_session_id: sessionId, p_action: action, p_expected_version: expectedVersion ?? null });
 }
 
