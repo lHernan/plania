@@ -20,6 +20,7 @@ import {
   ReceiptText,
   ShoppingBag,
   Utensils,
+  type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/components/I18nProvider";
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
@@ -29,7 +30,7 @@ import { AvatarStack } from "@/components/members/MemberAvatar";
 import { memberShortName } from "@/lib/trip-people";
 import type { Activity, ActivityCategory, ActivityFile, TripMember } from "@/lib/types";
 
-export const CATEGORY_STYLES: Record<ActivityCategory, { icon: any; color: string; bg: string }> = {
+export const CATEGORY_STYLES: Record<ActivityCategory, { icon: LucideIcon; color: string; bg: string }> = {
   sightseeing: { icon: MapIcon, color: "text-[#246B57]", bg: "bg-[#E4F0E9]" },
   reservation: { icon: CheckCircle2, color: "text-[#246B57]", bg: "bg-[#E4F0E9]" },
   transport: { icon: Plane, color: "text-[#3269B2]", bg: "bg-[#3269B2]/10" },

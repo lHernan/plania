@@ -6,7 +6,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { format, parseISO } from "date-fns";
 import { enUS, es } from "date-fns/locale";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, type PanInfo } from "framer-motion";
 import { DndContext, DragEndEvent, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
@@ -146,6 +146,32 @@ async function callShoppingAssistant(payload: Record<string, unknown>) {
 
   return (await response.json()) as ShoppingAssistantResponse;
 }
+
+// The Web Speech API is not in TypeScript's DOM types; only the parts the voice import uses.
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onresult: ((event: { results: SpeechRecognitionResultList }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+/** One activity as the parse-itinerary API returns it. */
+type ParsedActivityReply = {
+  title: string;
+  category?: string;
+  location?: string;
+  time?: string;
+  duration_minutes?: number;
+  notes?: string;
+  time_confidence?: number;
+  time_inferred?: boolean;
+};
 
 const EMPTY_SHOPPING_ITEMS: ShoppingItem[] = [];
 const EMPTY_STRING_LIST: string[] = [];
@@ -961,7 +987,7 @@ export function TripView() {
   
   const [voiceState, setVoiceState] = useState<"idle" | "listening" | "preview" | "syncing">("idle");
   const [previewCountdown, setPreviewCountdown] = useState(0);
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isSpeechSupported = typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
   const isOnline = useOfflineStore((s) => s.isOnline);
@@ -1020,7 +1046,7 @@ export function TripView() {
       
       const data = await res.json();
       if (data.activities && Array.isArray(data.activities)) {
-        const newOnes = data.activities.map((a: any, i: number) => ({
+        const newOnes = data.activities.map((a: ParsedActivityReply, i: number) => ({
           id: `ai-${Date.now()}-${i}`,
           title: a.title,
           category: a.category || "other",
@@ -1053,7 +1079,8 @@ export function TripView() {
   const startListening = () => {
     if (!isSpeechSupported) return;
     try {
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const speechWindow = window as unknown as { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
+      const SpeechRecognition = (speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition)!;
       const recognition = new SpeechRecognition();
       recognition.lang = lang === 'es' ? 'es-ES' : 'en-US'; // Force matched language
       recognition.continuous = false;
@@ -1064,7 +1091,7 @@ export function TripView() {
         setImportText("");
       };
 
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event) => {
         let finalTranscript = "";
         for (let i = 0; i < event.results.length; i++) {
           finalTranscript += event.results[i][0].transcript;
@@ -1077,7 +1104,7 @@ export function TripView() {
         }, 1500);
       };
 
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event) => {
         if (event.error === 'not-allowed') {
           showToast(t("mic_denied"), "error");
         } else {
@@ -1295,7 +1322,7 @@ export function TripView() {
   // Switching days never replays completion animations.
   useEffect(() => { setJustCompletedId(null); }, [activeDayId]);
 
-  const handleSwipeEnd = (e: any, info: any) => {
+  const handleSwipeEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     if (!activeTrip) return;
     const swipeThreshold = 50;
     if (info.offset.x < -swipeThreshold && activeIndex < activeTrip.days.length - 1) {

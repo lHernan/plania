@@ -24,8 +24,8 @@ export async function POST(req: NextRequest) {
 
     const regions = await geminiService.detectCodeRegions(imageUri);
     return NextResponse.json({ regions });
-  } catch (error: any) {
+  } catch (error) {
     console.error("AI Code Detection API Error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: (error as { message?: string } | null)?.message }, { status: 500 });
   }
 }
