@@ -9,16 +9,11 @@ import {
   isUuid,
   loadShoppingItems,
   shoppingItemToDb,
-  shoppingPatchToDb,
 } from "@/lib/shopping/db";
 import {
   isMissingPackingTable,
   loadTripPacking,
-  packingListToRecords,
-  recordsOf,
-  savePackingMeta,
   writePackingChange,
-  type PackingPatch,
 } from "@/lib/packing-sync";
 import {
   MEMORIES_TABLE,
@@ -61,7 +56,6 @@ import type {
   Memory,
   MemoryAudience,
   PackingList,
-  PackingRecord,
   PackingScope,
   SharedTripSummary,
   ShoppingItem,
@@ -106,12 +100,19 @@ import {
   buildSeedDays,
 } from "@/store/itinerary/mapping";
 
+import type { StoreKernel } from "@/store/itinerary/kernel";
+import { createPackingActions } from "@/store/itinerary/packing-slice";
+import { createReservationActions } from "@/store/itinerary/reservations-slice";
+import { getCurrentUserId, isOnline } from "@/store/itinerary/runtime";
+import { createShoppingActions } from "@/store/itinerary/shopping-slice";
+import { setShoppingTableMissing, writeShoppingChange } from "@/store/itinerary/shopping-sync";
+
 export { mapActivityFromDb } from "@/store/itinerary/mapping";
 
 
 export type NewActivity = Omit<Activity, "id" | "tripId" | "userId">;
 
-type Store = {
+export type Store = {
   activeTrip: TripPlan | null;
   activeTripIsDraft: boolean;
   trips: TripSummary[];
@@ -223,50 +224,10 @@ type Store = {
   syncPendingMutations: () => Promise<void>;
 };
 
-
-/** Set when Supabase has no shopping_items table yet: the list then stays on this device. */
-let shoppingTableMissing = false;
-
-type DbWriteError = { code?: string; message?: string } | null;
-
-/** One shopping list change in Supabase; the same code serves live writes and the offline replay. */
-async function writeShoppingChange(
-  operation: OfflineMutationQueueEntry["operation"],
-  payload: Record<string, unknown>,
-  idMap: Map<string, string>,
-): Promise<DbWriteError> {
-  if (operation === "create") {
-    const tripId = String(payload.tripId);
-    const items = (payload.items as ShoppingItem[]) ?? [];
-    const rows = items.map((item) => shoppingItemToDb(item, idMap.get(tripId) ?? tripId));
-    // Upsert: replaying a create that already reached the server must not fail.
-    const { error } = await supabase.from(SHOPPING_TABLE).upsert(rows);
-    return error;
-  }
-  const itemId = String(payload.itemId);
-  if (operation === "update") {
-    const { error } = await supabase.from(SHOPPING_TABLE).update(shoppingPatchToDb(payload.patch as Partial<ShoppingItem>)).eq("id", itemId);
-    return error;
-  }
-  const { error } = await supabase.from(SHOPPING_TABLE).delete().eq("id", itemId);
-  return error;
-}
-
-
-function getCurrentUserId() {
-  return useAuthStore.getState().user?.id ?? null;
-}
-
 /** The travel context a new trip is saved with: the given one, carrying a currency. */
 function newTripContext(context?: TravelContext) {
   return withTripCurrency(context, resolvePreferredCurrency(useAuthStore.getState().user));
 }
-
-
-function isOnline() {
-  return typeof navigator === "undefined" ? true : navigator.onLine;
-}
-
 
 /** `error` when a requested trip could not be loaded and is not cached on this device. */
 export const TRIP_UNAVAILABLE_ERROR = "trip_unavailable";
@@ -431,48 +392,6 @@ export const useItineraryStore = create<Store>((set, get) => {
     });
 
     await useOfflineStore.getState().refreshPendingCount();
-  };
-
-  /**
-   * Mirrors a shopping list change in Supabase (or the offline queue). The sample trip stays
-   * on this device, and so does everything while the shopping_items migration is missing.
-   */
-  const syncShopping = async (operation: OfflineMutationQueueEntry["operation"], payload: Record<string, unknown>) => {
-    if (get().activeTripIsDraft || shoppingTableMissing) return;
-    if (!isOnline()) {
-      await enqueueMutation(operation, "shopping_item", payload);
-      return;
-    }
-    const error = await writeShoppingChange(operation, payload, new Map());
-    // A missing table only means the migration is pending: the change stays on this device.
-    if (error && !isMissingShoppingTable(error)) set({ error: error.message ?? "Shopping list sync failed" });
-  };
-
-  /**
-   * Mirrors a packing change in Supabase (or the offline queue), like the shopping list: the
-   * sample trip and trips loaded while the packing_items migration is missing stay on this device.
-   */
-  const syncPacking = async (operation: OfflineMutationQueueEntry["operation"], payload: Record<string, unknown>) => {
-    if (get().activeTripIsDraft || !get().activeTrip?.packing?.remote) return;
-    if (!isOnline()) {
-      await enqueueMutation(operation, "packing_item", payload);
-      return;
-    }
-    const error = await writePackingChange(supabase as never, operation, payload, new Map());
-    if (error && !isMissingPackingTable(error)) set({ error: error.message ?? "Packing list sync failed" });
-  };
-
-  const writePackingItems = (update: (items: PackingRecord[]) => PackingRecord[]) =>
-    writeState((current) => ({
-      activeTrip: current.activeTrip?.packing
-        ? { ...current.activeTrip, packing: { ...current.activeTrip.packing, items: update(current.activeTrip.packing.items) } }
-        : current.activeTrip,
-    }));
-
-  const patchPackingItem = async (itemId: string, patch: PackingPatch) => {
-    if (!get().activeTrip?.packing?.items.some((item) => item.id === itemId)) return;
-    await writePackingItems((items) => items.map((item) => (item.id === itemId ? { ...item, ...patch } : item)));
-    await syncPacking("update", { itemId, patch });
   };
 
   // The day that is today where the trip happens (its time zone, else the device's), not in UTC.
@@ -696,7 +615,7 @@ export const useItineraryStore = create<Store>((set, get) => {
 
     const trip = availableTrips.find((item) => item.id === selectedTripId) ?? availableTrips[0];
     const { tripPlan, shoppingRemote } = await loadTripPlan(trip, userId);
-    shoppingTableMissing = !shoppingRemote;
+    setShoppingTableMissing(!shoppingRemote);
 
     set((state) => {
       const nextTrips = sortTripSummariesForUi(
@@ -999,6 +918,8 @@ export const useItineraryStore = create<Store>((set, get) => {
       if (error) throw error;
     }
   };
+
+  const kernel: StoreKernel = { set, get, writeState, enqueueMutation };
 
   return {
     activeTrip: null,
@@ -2375,236 +2296,9 @@ export const useItineraryStore = create<Store>((set, get) => {
       }
     },
 
-    addReservation: async (reservation) => {
-      const activeTrip = get().activeTrip;
-      if (!activeTrip) return;
-
-      const newReservation: CriticalReservation = {
-        id: createOfflineId("reservation"),
-        userId: String(activeTrip.userId ?? ""),
-        ...reservation,
-      };
-
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              criticalReservations: [...current.activeTrip.criticalReservations, newReservation],
-            }
-          : null,
-      }));
-
-      // The sample trip lives on this device until it is saved (its id is not a database id).
-      if (get().activeTripIsDraft) return;
-
-      if (!isOnline()) {
-        await enqueueMutation("create", "reservation", {
-          reservation: {
-            ...newReservation,
-            tripId: activeTrip.id,
-          },
-        });
-        return;
-      }
-
-      const { error } = await supabase.from("critical_reservations").insert({
-        trip_id: activeTrip.id,
-        user_id: activeTrip.userId,
-        title: reservation.title,
-        booking_deadline: reservation.bookingDeadline,
-        reservation_date: reservation.reservationDate,
-        booking_link: reservation.bookingLink,
-        urgency: reservation.urgency,
-        status: reservation.status,
-        price: reservation.price,
-      });
-      if (error) set({ error: error.message });
-      else await get().fetchActiveTrip(activeTrip.id, true);
-    },
-
-    patchReservation: async (reservationId, patch) => {
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              criticalReservations: current.activeTrip.criticalReservations.map((reservation) =>
-                reservation.id === reservationId ? { ...reservation, ...patch } : reservation
-              ),
-            }
-          : null,
-      }));
-
-      // The sample trip lives on this device until it is saved (its id is not a database id).
-      if (get().activeTripIsDraft) return;
-
-      if (!isOnline()) {
-        await enqueueMutation("update", "reservation", { reservationId, patch });
-        return;
-      }
-
-      const dbPayload: Partial<ReservationDb> = {};
-      if (patch.title !== undefined) dbPayload.title = patch.title;
-      if (patch.bookingDeadline !== undefined) dbPayload.booking_deadline = patch.bookingDeadline;
-      if (patch.reservationDate !== undefined) dbPayload.reservation_date = patch.reservationDate;
-      if (patch.bookingLink !== undefined) dbPayload.booking_link = patch.bookingLink;
-      if (patch.urgency !== undefined) dbPayload.urgency = patch.urgency;
-      if (patch.status !== undefined) dbPayload.status = patch.status;
-      if (patch.price !== undefined) dbPayload.price = patch.price;
-      const { error } = await supabase.from("critical_reservations").update(dbPayload).eq("id", reservationId);
-      if (error) set({ error: error.message });
-    },
-
-    removeReservation: async (reservationId) => {
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              criticalReservations: current.activeTrip.criticalReservations.filter((reservation) => reservation.id !== reservationId),
-            }
-          : null,
-      }));
-
-      // The sample trip lives on this device until it is saved (its id is not a database id).
-      if (get().activeTripIsDraft) return;
-
-      if (!isOnline()) {
-        await enqueueMutation("delete", "reservation", { reservationId });
-        return;
-      }
-
-      const { error } = await supabase.from("critical_reservations").delete().eq("id", reservationId);
-      if (error) set({ error: error.message });
-    },
-
-    addShoppingItems: async (items) => {
-      const activeTrip = get().activeTrip;
-      if (!activeTrip) return;
-      const existingKeys = new Set(activeTrip.shoppingItems.map((item) => item.name.trim().toLowerCase()));
-      const nextItems = items
-        .filter((item) => !existingKeys.has(item.name.trim().toLowerCase()))
-        .map((item) => ({
-          ...item,
-          // A real UUID from the start: it is the row id in Supabase, online or replayed later.
-          id: item.id && isUuid(item.id) ? item.id : crypto.randomUUID(),
-          status: item.status || "pending",
-        }));
-      if (nextItems.length === 0) return;
-
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? { ...current.activeTrip, shoppingItems: [...current.activeTrip.shoppingItems, ...nextItems] }
-          : null,
-      }));
-      await syncShopping("create", { tripId: activeTrip.id, items: nextItems });
-    },
-
-    toggleShoppingItemStatus: async (itemId) => {
-      const item = get().activeTrip?.shoppingItems.find((entry) => entry.id === itemId);
-      if (!item) return;
-      const status = item.status === "purchased" ? "pending" : "purchased";
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              shoppingItems: current.activeTrip.shoppingItems.map((entry) => (entry.id === itemId ? { ...entry, status } : entry)),
-            }
-          : null,
-      }));
-      await syncShopping("update", { itemId, patch: { status } });
-    },
-
-    updateShoppingItem: async (itemId, patch) => {
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              shoppingItems: current.activeTrip.shoppingItems.map((item) =>
-                item.id === itemId ? { ...item, ...patch } : item
-              ),
-            }
-          : null,
-      }));
-      await syncShopping("update", { itemId, patch });
-    },
-
-    removeShoppingItem: async (itemId) => {
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              shoppingItems: current.activeTrip.shoppingItems.filter((item) => item.id !== itemId),
-            }
-          : null,
-      }));
-      await syncShopping("delete", { itemId });
-    },
-
-    ignoreShoppingSuggestion: async (ignoreKey) => {
-      await writeState((current) => ({
-        activeTrip: current.activeTrip
-          ? {
-              ...current.activeTrip,
-              ignoredShoppingSuggestionKeys: current.activeTrip.ignoredShoppingSuggestionKeys.includes(ignoreKey)
-                ? current.activeTrip.ignoredShoppingSuggestionKeys
-                : [...current.activeTrip.ignoredShoppingSuggestionKeys, ignoreKey],
-            }
-          : null,
-      }));
-    },
-
-    replacePackingList: async (scope, list) => {
-      const activeTrip = get().activeTrip;
-      const ownerId = getCurrentUserId();
-      if (!activeTrip?.packing || !ownerId) return;
-      const previousIds = recordsOf(activeTrip.packing.items, scope, ownerId).map((item) => item.id);
-      const nextItems = packingListToRecords(list, scope, ownerId);
-      await writePackingItems((items) => [...items.filter((item) => !previousIds.includes(item.id)), ...nextItems]);
-      savePackingMeta(activeTrip.id, scope, { generatedAt: list.generatedAt, weatherSummaries: list.weatherSummaries });
-      if (previousIds.length > 0) await syncPacking("delete", { itemIds: previousIds });
-      await syncPacking("create", { tripId: activeTrip.id, items: nextItems });
-    },
-
-    addPackingItem: async (scope, name) => {
-      const activeTrip = get().activeTrip;
-      const ownerId = getCurrentUserId();
-      const trimmed = name.trim();
-      if (!activeTrip?.packing || !ownerId || !trimmed) return;
-      const current = recordsOf(activeTrip.packing.items, scope, ownerId);
-      const firstCategory = current[0]?.category;
-      if (firstCategory === undefined) return;
-      const item: PackingRecord = {
-        id: crypto.randomUUID(),
-        name: trimmed,
-        quantity: 1,
-        reason: "Manually added",
-        status: "pending",
-        scope,
-        category: firstCategory,
-        ownerId: scope === "personal" ? ownerId : null,
-        assignedTo: null,
-        sortOrder: Math.max(...current.map((entry) => entry.sortOrder)) + 1,
-      };
-      await writePackingItems((items) => [...items, item]);
-      await syncPacking("create", { tripId: activeTrip.id, items: [item] });
-    },
-
-    togglePackingItem: async (itemId) => {
-      const item = get().activeTrip?.packing?.items.find((entry) => entry.id === itemId);
-      if (!item) return;
-      await patchPackingItem(itemId, { status: item.status === "packed" ? "pending" : "packed" });
-    },
-
-    assignPackingItem: async (itemId, userId) => {
-      const item = get().activeTrip?.packing?.items.find((entry) => entry.id === itemId);
-      if (!item || item.scope !== "shared") return;
-      await patchPackingItem(itemId, { assignedTo: userId });
-    },
-
-    removePackingItem: async (itemId) => {
-      if (!get().activeTrip?.packing?.items.some((item) => item.id === itemId)) return;
-      await writePackingItems((items) => items.filter((item) => item.id !== itemId));
-      await syncPacking("delete", { itemIds: [itemId] });
-    },
+    ...createReservationActions(kernel),
+    ...createShoppingActions(kernel),
+    ...createPackingActions(kernel),
 
     uploadActivityFile: async (activityId, file) => {
       const activeTrip = get().activeTrip;
