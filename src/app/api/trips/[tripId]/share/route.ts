@@ -15,6 +15,7 @@
 
 import { NextResponse } from "next/server";
 import { scheduleTripShareNotification } from "@/lib/share/notify";
+import { findUserByEmail } from "@/lib/share/users";
 import { getAuthClient, getServiceRoleSupabase } from "@/lib/supabase-server";
 
 export async function POST(
@@ -68,15 +69,11 @@ export async function POST(
 
     // Look up the target user by email (requires service role)
     const adminSupabase = getServiceRoleSupabase();
-    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers();
+    const { user: targetUser, error: usersError } = await findUserByEmail(adminSupabase, email);
 
     if (usersError) {
       return NextResponse.json({ error: "Error buscando usuario" }, { status: 500 });
     }
-
-    const targetUser = usersData.users.find(
-      (u) => u.email?.toLowerCase() === email.toLowerCase()
-    );
 
     if (!targetUser) {
       return NextResponse.json(

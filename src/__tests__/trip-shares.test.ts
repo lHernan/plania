@@ -44,8 +44,12 @@ describe("Viajes Compartidos API", () => {
       auth: {
         admin: {
           listUsers: vi.fn().mockResolvedValue({
-            data: { users: [mockUser, mockInvitee] },
+            data: { users: [mockUser, mockInvitee], nextPage: null },
             error: null,
+          }),
+          getUserById: vi.fn(async (id: string) => {
+            const user = [mockUser, mockInvitee].find((u) => u.id === id);
+            return user ? { data: { user }, error: null } : { data: { user: null }, error: { status: 404, message: "User not found" } };
           }),
         },
       },

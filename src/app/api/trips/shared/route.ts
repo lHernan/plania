@@ -9,6 +9,7 @@
 import { NextResponse } from "next/server";
 import { getAuthClient, getServiceRoleSupabase } from "@/lib/supabase-server";
 import type { SharedTripSummary } from "@/lib/types";
+import { emailsByIds } from "@/lib/share/users";
 
 type TripRow = {
   id: string;
@@ -72,16 +73,8 @@ export async function GET(request: Request) {
     const ownerIds = [...new Set(shares.map((s) => s.trips.user_id))];
 
     const adminSupabase = getServiceRoleSupabase();
-    const { data: usersData, error: usersError } = await adminSupabase.auth.admin.listUsers();
-
-    const ownerEmailMap = new Map<string, string>();
-    if (!usersError && usersData) {
-      for (const u of usersData.users) {
-        if (ownerIds.includes(u.id)) {
-          ownerEmailMap.set(u.id, u.email ?? "");
-        }
-      }
-    }
+    // A failed lookup only leaves the owner emails blank, as before.
+    const { emails: ownerEmailMap } = await emailsByIds(adminSupabase, ownerIds);
 
     const trips: SharedTripSummary[] = shares
       .filter((share) => share.trips)
