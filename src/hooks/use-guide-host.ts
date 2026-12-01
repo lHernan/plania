@@ -59,7 +59,8 @@ export function useGuideHost(options: {
       return;
     }
     queueMicrotask(() => setGps("locating"));
-    const watch = navigator.geolocation.watchPosition(
+    let hasFix = false;
+    const start = () => navigator.geolocation.watchPosition(
       (fix) => {
         const next: GuidePosition = {
           lat: fix.coords.latitude,
@@ -67,15 +68,30 @@ export function useGuideHost(options: {
           accuracy: fix.coords.accuracy,
           speed: typeof fix.coords.speed === "number" && Number.isFinite(fix.coords.speed) ? fix.coords.speed : null,
         };
+        hasFix = true;
         setPosition(next);
         setNow(Date.now());
         setGps(next.accuracy > MAX_ACCURACY_M ? "inaccurate" : "ok");
       },
-      (error) => setGps(error.code === error.PERMISSION_DENIED ? "denied" : "unavailable"),
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) setGps("denied");
+        // A timeout or a passing signal loss keeps the last fix: the watch goes on, and standing
+        // still for a while (no new fix before the timeout) is not losing the location.
+        else if (!hasFix) setGps("unavailable");
+      },
       { enableHighAccuracy: true, maximumAge: 10_000, timeout: 30_000 },
     );
+    let watch = start();
+    // Some phones stop delivering fixes to a watch started before the app went to the background.
+    const restart = () => {
+      if (document.visibilityState !== "visible") return;
+      navigator.geolocation.clearWatch(watch);
+      watch = start();
+    };
+    document.addEventListener("visibilitychange", restart);
     const tick = setInterval(() => setNow(Date.now()), 15_000);
     return () => {
+      document.removeEventListener("visibilitychange", restart);
       navigator.geolocation.clearWatch(watch);
       clearInterval(tick);
     };
