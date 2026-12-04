@@ -50,6 +50,8 @@ import { AuthModal, type AuthReason } from "@/components/AuthModal";
 import { AccountMenu, applyTheme, readTheme } from "@/components/AccountMenu";
 import { optimizeDay } from "@/lib/ai/optimizer";
 import { parseItineraryText } from "@/lib/import/parse-itinerary";
+import type { ParsedActivityReply, SpeechRecognitionConstructor, SpeechRecognitionLike } from "@/lib/import/voice-import";
+import { callShoppingAssistant, resolveShoppingDayCountry, shallowEqualShoppingUi } from "@/lib/shopping/assistant-client";
 import {
   Activity,
   ActivityFile,
@@ -127,78 +129,8 @@ const DayMapView = dynamic(() => import("@/components/DayMapView"), {
   ssr: false,
 });
 
-async function callShoppingAssistant(payload: Record<string, unknown>) {
-  const response = await fetch("/api/shopping-assistant", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => ({ error: "Shopping assistant failed" }));
-    throw new Error(errorBody.error || "Shopping assistant failed");
-  }
-
-  return (await response.json()) as ShoppingAssistantResponse;
-}
-
-// The Web Speech API is not in TypeScript's DOM types; only the parts the voice import uses.
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onstart: (() => void) | null;
-  onresult: ((event: { results: SpeechRecognitionResultList }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-
-/** One activity as the parse-itinerary API returns it. */
-type ParsedActivityReply = {
-  title: string;
-  category?: string;
-  location?: string;
-  time?: string;
-  duration_minutes?: number;
-  notes?: string;
-  time_confidence?: number;
-  time_inferred?: boolean;
-};
-
 const EMPTY_SHOPPING_ITEMS: ShoppingItem[] = [];
 const EMPTY_STRING_LIST: string[] = [];
-const CITY_COUNTRY_MAP: Record<string, string> = {
-  tokyo: "Japan",
-  osaka: "Japan",
-  kyoto: "Japan",
-  nara: "Japan",
-  sapporo: "Japan",
-  fukuoka: "Japan",
-  seoul: "South Korea",
-  busan: "South Korea",
-  incheon: "South Korea",
-};
-
-function shallowEqualShoppingUi(left: ShoppingAssistantResponse["ui"], right: ShoppingAssistantResponse["ui"]) {
-  return (
-    left.input_mode === right.input_mode &&
-    left.input_placeholder === right.input_placeholder &&
-    left.list_style === right.list_style &&
-    left.show_suggestions_card === right.show_suggestions_card
-  );
-}
-
-function resolveShoppingDayCountry(city: string, tripName?: string) {
-  const normalizedCity = city.trim().toLowerCase();
-  if (CITY_COUNTRY_MAP[normalizedCity]) return CITY_COUNTRY_MAP[normalizedCity];
-  if (tripName?.includes("Japan")) return "Japan";
-  if (tripName?.includes("Korea")) return "South Korea";
-  return city;
-}
-
 export function TripView() {
   const { lang, t } = useI18n();
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirmDialog();
