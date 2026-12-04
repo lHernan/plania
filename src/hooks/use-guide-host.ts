@@ -44,6 +44,7 @@ export function useGuideHost(options: {
   /** The time decisions use, moved by every fix and every few seconds (so "too soon" expires while standing). */
   const [now, setNow] = useState(() => Date.now());
   const lastLookup = useRef<LastLookup | null>(null);
+  const lookupOwner = useRef<string | null>(null);
   /** Places the server refused to narrate (already told, no facts): never asked again. */
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const requesting = useRef(false);
@@ -97,6 +98,11 @@ export function useGuideHost(options: {
     };
   }, [active]);
 
+  // The session lookups belong to: an answer for an earlier session (or after stopping) is dropped.
+  useEffect(() => {
+    lookupOwner.current = active ? sessionId : null;
+  }, [active, sessionId]);
+
   // Places around the host, only after moving or every few minutes.
   useEffect(() => {
     if (!active || !sessionId || !position || position.accuracy > MAX_ACCURACY_M * 2) return;
@@ -104,18 +110,16 @@ export function useGuideHost(options: {
     if (!shouldRefreshPlaces(lastLookup.current, position, now)) return;
     const radius = lookupRadius(position.speed);
     lastLookup.current = { lat: position.lat, lon: position.lon, at: now, radius };
-    let cancelled = false;
     queueMicrotask(() => setSearching(true));
+    // A newer fix never discards this answer: outdoors the GPS sends one every second or so, and
+    // on mobile data the lookup takes longer than that, so the places would never arrive.
     void fetchGuidePlaces(sessionId, position).then((result) => {
-      if (cancelled) return;
+      if (lookupOwner.current !== sessionId) return;
       setSearching(false);
       if (result.ok) setPlaces(result.data);
       // A failed lookup is tried again on the next fix after a short while.
       else if (lastLookup.current) lastLookup.current = { ...lastLookup.current, at: now - 2 * 60_000 };
     });
-    return () => {
-      cancelled = true;
-    };
   }, [active, sessionId, position]);
 
   const narratedPlaceIds = useMemo(() => {
