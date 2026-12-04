@@ -272,6 +272,22 @@ describe("GuideView", () => {
     expect(await screen.findByText(/Tachi prefiere no inventar/)).toBeTruthy();
   });
 
+  it("lets the host search again for the location and nearby places", async () => {
+    const getCurrentPosition = vi.fn();
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { watchPosition: vi.fn(() => 1), clearWatch: vi.fn(), getCurrentPosition },
+    });
+    localStorage.setItem("tachao_guide_location_consent", "1");
+    try {
+      renderWithI18n(<GuideView tripId="trip" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Buscar de nuevo" }));
+      expect(getCurrentPosition).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), expect.objectContaining({ maximumAge: 0 }));
+    } finally {
+      localStorage.removeItem("tachao_guide_location_consent");
+    }
+  });
+
   it("asks guests and unsaved trips to sign in or save first", async () => {
     renderWithI18n(<GuideView tripId="trip" isDraft />);
     expect(screen.getByText(/Guarda el viaje primero/)).toBeTruthy();

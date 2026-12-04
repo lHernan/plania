@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Camera, Compass, FastForward, Headphones, HelpCircle, LogOut, MapPin, Navigation, Pause, Play, RotateCcw, Sparkles,
+  Camera, Compass, FastForward, Headphones, HelpCircle, LogOut, MapPin, Navigation, Pause, Play, RefreshCw, RotateCcw, Sparkles,
   Square, Star, Sun, Users, Volume2, VolumeX, WifiOff,
 } from "lucide-react";
 import { useI18n } from "@/components/I18nProvider";
@@ -456,7 +456,14 @@ export function GuideView({ tripId, isDraft = false }: GuideViewProps) {
           {!consent ? (
             <ConsentBox checked={consent} onChange={giveConsent} />
           ) : (
-            <GpsLine status={host.gps} />
+            <>
+              <GpsLine status={host.gps} />
+              <PlacesLine lookup={host.lookup} />
+              <button type="button" className={`${secondaryButton} w-full`} disabled={!isOnline || host.lookup.status === "searching"} onClick={host.searchAgain}>
+                <RefreshCw size={16} aria-hidden="true" />
+                {t("guide_search_again")}
+              </button>
+            </>
           )}
           {host.wakeLockSupported && consent && (
             <label className="flex min-h-11 items-center gap-3 text-sm text-[var(--color-text-secondary)]">
@@ -572,6 +579,25 @@ function GpsLine({ status }: { status: string }) {
     <p className={`flex items-center gap-2 text-sm ${bad ? "font-bold text-[var(--color-danger)]" : "text-[var(--color-text-secondary)]"}`} role="status">
       <MapPin size={16} aria-hidden="true" />
       {t(`guide_gps_${status}`)}
+    </p>
+  );
+}
+
+/** What the guide found around the host, so a silent guide is never a mystery. */
+function PlacesLine({ lookup }: { lookup: ReturnType<typeof useGuideHost>["lookup"] }) {
+  const { t, lang } = useI18n();
+  if (lookup.status === "idle") return null;
+  const text = lookup.status === "searching"
+    ? t("guide_places_searching")
+    : lookup.status === "found" && lookup.nearest
+      ? t("guide_places_found", { count: lookup.count, place: lookup.nearest.name, distance: formatDistance(lookup.nearest.distance, lang) })
+      : lookup.status === "failed"
+        ? t("guide_places_failed")
+        : t("guide_places_none");
+  return (
+    <p className={`flex items-center gap-2 text-sm ${lookup.status === "failed" ? "font-bold text-[var(--color-danger)]" : "text-[var(--color-text-secondary)]"}`} role="status">
+      <Compass size={16} aria-hidden="true" />
+      {text}
     </p>
   );
 }

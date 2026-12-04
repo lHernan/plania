@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchGuidePlaces, heartbeat, requestNarration, type HostState, type NearbyGuidePlace } from "@/lib/guide/client";
-import { decideNarration, lookupRadius, MAX_ACCURACY_M, shouldRefreshPlaces, type Decision, type GuidePosition, type LastLookup } from "@/lib/guide/decision";
+import { decideNarration, distanceMeters, lookupRadius, MAX_ACCURACY_M, shouldRefreshPlaces, type Decision, type GuidePosition, type LastLookup } from "@/lib/guide/decision";
 import type { PlaybackState } from "@/lib/guide/sync";
 import type { GuideNarration, GuideSession } from "@/lib/guide/types";
 
@@ -45,12 +45,29 @@ export function useGuideHost(options: {
   const [now, setNow] = useState(() => Date.now());
   const lastLookup = useRef<LastLookup | null>(null);
   const lookupOwner = useRef<string | null>(null);
+  /** What the last places lookup ended with, shown to the host. */
+  const [lookupOutcome, setLookupOutcome] = useState<"idle" | "found" | "none" | "failed">("idle");
+  const hasFix = useRef(false);
+  const restartWatch = useRef<(() => void) | null>(null);
   /** Places the server refused to narrate (already told, no facts): never asked again. */
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const requesting = useRef(false);
   const retryAt = useRef(0);
   const lastSent = useRef<string>("");
   const sessionId = session?.id ?? null;
+
+  const applyFix = useCallback((fix: GeolocationPosition) => {
+    const next: GuidePosition = {
+      lat: fix.coords.latitude,
+      lon: fix.coords.longitude,
+      accuracy: fix.coords.accuracy,
+      speed: typeof fix.coords.speed === "number" && Number.isFinite(fix.coords.speed) ? fix.coords.speed : null,
+    };
+    hasFix.current = true;
+    setPosition(next);
+    setNow(Date.now());
+    setGps(next.accuracy > MAX_ACCURACY_M ? "inaccurate" : "ok");
+  }, []);
 
   // GPS while the host has the guide open.
   useEffect(() => {
@@ -60,43 +77,57 @@ export function useGuideHost(options: {
       return;
     }
     queueMicrotask(() => setGps("locating"));
-    let hasFix = false;
+    hasFix.current = false;
     const start = () => navigator.geolocation.watchPosition(
-      (fix) => {
-        const next: GuidePosition = {
-          lat: fix.coords.latitude,
-          lon: fix.coords.longitude,
-          accuracy: fix.coords.accuracy,
-          speed: typeof fix.coords.speed === "number" && Number.isFinite(fix.coords.speed) ? fix.coords.speed : null,
-        };
-        hasFix = true;
-        setPosition(next);
-        setNow(Date.now());
-        setGps(next.accuracy > MAX_ACCURACY_M ? "inaccurate" : "ok");
-      },
+      applyFix,
       (error) => {
         if (error.code === error.PERMISSION_DENIED) setGps("denied");
         // A timeout or a passing signal loss keeps the last fix: the watch goes on, and standing
         // still for a while (no new fix before the timeout) is not losing the location.
-        else if (!hasFix) setGps("unavailable");
+        else if (!hasFix.current) setGps("unavailable");
       },
       { enableHighAccuracy: true, maximumAge: 10_000, timeout: 30_000 },
     );
     let watch = start();
     // Some phones stop delivering fixes to a watch started before the app went to the background.
-    const restart = () => {
-      if (document.visibilityState !== "visible") return;
+    restartWatch.current = () => {
       navigator.geolocation.clearWatch(watch);
       watch = start();
     };
-    document.addEventListener("visibilitychange", restart);
+    const restartWhenVisible = () => {
+      if (document.visibilityState === "visible") restartWatch.current?.();
+    };
+    document.addEventListener("visibilitychange", restartWhenVisible);
     const tick = setInterval(() => setNow(Date.now()), 15_000);
     return () => {
-      document.removeEventListener("visibilitychange", restart);
+      document.removeEventListener("visibilitychange", restartWhenVisible);
+      restartWatch.current = null;
       navigator.geolocation.clearWatch(watch);
       clearInterval(tick);
     };
-  }, [active]);
+  }, [active, applyFix]);
+
+  /**
+   * The host asks again (S1, odd/tasks/guide-place-sources.md): a fresh fix and a places lookup
+   * right away, whatever the last one was. Without a fresh fix it looks again from the last one.
+   */
+  const searchAgain = useCallback(() => {
+    if (!active || typeof navigator === "undefined" || !navigator.geolocation) return;
+    lastLookup.current = null;
+    restartWatch.current?.();
+    navigator.geolocation.getCurrentPosition(
+      applyFix,
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) {
+          setGps("denied");
+          return;
+        }
+        if (!hasFix.current) setGps("unavailable");
+        setPosition((current) => (current ? { ...current } : current));
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 },
+    );
+  }, [active, applyFix]);
 
   // The session lookups belong to: an answer for an earlier session (or after stopping) is dropped.
   useEffect(() => {
@@ -116,9 +147,14 @@ export function useGuideHost(options: {
     void fetchGuidePlaces(sessionId, position).then((result) => {
       if (lookupOwner.current !== sessionId) return;
       setSearching(false);
-      if (result.ok) setPlaces(result.data);
+      if (result.ok) {
+        setPlaces(result.data);
+        setLookupOutcome(result.data.length > 0 ? "found" : "none");
+        return;
+      }
+      setLookupOutcome("failed");
       // A failed lookup is tried again on the next fix after a short while.
-      else if (lastLookup.current) lastLookup.current = { ...lastLookup.current, at: now - 2 * 60_000 };
+      if (lastLookup.current) lastLookup.current = { ...lastLookup.current, at: now - 2 * 60_000 };
     });
   }, [active, sessionId, position]);
 
@@ -224,5 +260,14 @@ export function useGuideHost(options: {
   const wakeLockSupported = typeof navigator !== "undefined" && "wakeLock" in navigator;
   const toggleKeepAwake = useCallback(() => setKeepAwake((value) => !value), []);
 
-  return { gps: active ? gps : "off", position, decision, searching, keepAwake, toggleKeepAwake, wakeLockSupported, lowBattery };
+  const lookup = useMemo(() => {
+    const nearest = position
+      ? places
+          .map((place) => ({ name: place.name, distance: distanceMeters(position.lat, position.lon, place.latitude, place.longitude) }))
+          .reduce<{ name: string; distance: number } | null>((best, place) => (!best || place.distance < best.distance ? place : best), null)
+      : null;
+    return { status: searching ? "searching" as const : lookupOutcome, count: places.length, nearest };
+  }, [position, places, searching, lookupOutcome]);
+
+  return { gps: active ? gps : "off", position, decision, searching, lookup, searchAgain, keepAwake, toggleKeepAwake, wakeLockSupported, lowBattery };
 }
