@@ -107,8 +107,10 @@ describe("useGuideHost GPS", () => {
 });
 
 describe("useGuideHost places", () => {
+  let fresh: { ok: PositionCallback; fail: PositionErrorCallback; options?: PositionOptions }[] = [];
   beforeEach(() => {
     watches = [];
+    fresh = [];
     Object.defineProperty(navigator, "geolocation", {
       configurable: true,
       value: {
@@ -116,10 +118,43 @@ describe("useGuideHost places", () => {
           watches.push({ ok, fail });
           return watches.length;
         },
+        getCurrentPosition: (ok: PositionCallback, fail: PositionErrorCallback, options?: PositionOptions) => {
+          fresh.push({ ok, fail, options });
+        },
         clearWatch,
       },
     });
     vi.mocked(fetchGuidePlaces).mockReset();
+    vi.mocked(fetchGuidePlaces).mockResolvedValue({ ok: true, data: [] });
+  });
+
+  const garachico: NearbyGuidePlace = { id: "p1", name: "Garachico", latitude: 28.4681, longitude: -16.251, category: null, importance: 0.6 };
+
+  it("searches again at once on request, with a fresh fix, without moving or waiting", async () => {
+    const { result } = await renderHost();
+    await act(async () => latest().ok(fix()));
+    expect(fetchGuidePlaces).toHaveBeenCalledTimes(1);
+    expect(result.current.lookup.status).toBe("none");
+
+    await act(async () => result.current.searchAgain());
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].options?.maximumAge).toBe(0);
+    vi.mocked(fetchGuidePlaces).mockResolvedValueOnce({ ok: true, data: [garachico] });
+    await act(async () => fresh[0].ok(fix()));
+    expect(fetchGuidePlaces).toHaveBeenCalledTimes(2);
+    expect(result.current.lookup).toMatchObject({ status: "found", count: 1, nearest: { name: "Garachico" } });
+    expect(Math.round(result.current.lookup.nearest?.distance ?? -1)).toBe(11);
+  });
+
+  it("searches again from the last fix when a fresh one does not come, and says when the lookup failed", async () => {
+    const { result } = await renderHost();
+    await act(async () => latest().ok(fix()));
+    vi.mocked(fetchGuidePlaces).mockResolvedValueOnce({ ok: false, error: "failed" });
+    await act(async () => result.current.searchAgain());
+    await act(async () => fresh[0].fail(failure(TIMEOUT)));
+    expect(fetchGuidePlaces).toHaveBeenCalledTimes(2);
+    expect(result.current.lookup.status).toBe("failed");
+    expect(result.current.gps).toBe("ok");
   });
   afterEach(() => cleanup());
 
