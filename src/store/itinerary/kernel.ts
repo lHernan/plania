@@ -17,4 +17,6 @@ export type StoreKernel = {
   ) => Promise<void>;
   /** Saves the current trips and active trip to the offline cache (after a rollback, for example). */
   persistCacheFromState: () => Promise<void>;
+  /** Runs one cache read-change-save after the previous one finishes, so none undoes another. */
+  queueCacheWrite: <T>(write: () => Promise<T>) => Promise<T>;
 };
