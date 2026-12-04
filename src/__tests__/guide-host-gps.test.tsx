@@ -8,7 +8,7 @@ vi.mock("@/lib/guide/client", () => ({
   requestNarration: vi.fn(async () => ({ ok: true, data: null })),
 }));
 
-import { heartbeat } from "@/lib/guide/client";
+import { fetchGuidePlaces, heartbeat, type NearbyGuidePlace } from "@/lib/guide/client";
 import { useGuideHost } from "@/hooks/use-guide-host";
 import type { GuideSession } from "@/lib/guide/types";
 
@@ -20,8 +20,8 @@ const TIMEOUT = 3;
 let watches: Watch[] = [];
 const clearWatch = vi.fn();
 
-function fix(accuracy = 20) {
-  return { coords: { latitude: 28.468, longitude: -16.251, accuracy, speed: null } } as unknown as GeolocationPosition;
+function fix(accuracy = 20, latitude = 28.468) {
+  return { coords: { latitude, longitude: -16.251, accuracy, speed: null } } as unknown as GeolocationPosition;
 }
 function failure(code: number) {
   return { code, PERMISSION_DENIED, POSITION_UNAVAILABLE, TIMEOUT, message: "" } as GeolocationPositionError;
@@ -103,5 +103,37 @@ describe("useGuideHost GPS", () => {
     expect(watches).toHaveLength(2);
     await act(async () => latest().ok(fix()));
     expect(result.current.gps).toBe("ok");
+  });
+});
+
+describe("useGuideHost places", () => {
+  beforeEach(() => {
+    watches = [];
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        watchPosition: (ok: PositionCallback, fail: PositionErrorCallback) => {
+          watches.push({ ok, fail });
+          return watches.length;
+        },
+        clearWatch,
+      },
+    });
+    vi.mocked(fetchGuidePlaces).mockReset();
+  });
+  afterEach(() => cleanup());
+
+  it("keeps the places found when a new fix arrives while the lookup is still on its way", async () => {
+    const place: NearbyGuidePlace = { id: "p1", name: "Garachico", latitude: 28.4681, longitude: -16.251, category: null, importance: 0.6 };
+    let answer: (value: Awaited<ReturnType<typeof fetchGuidePlaces>>) => void = () => {};
+    vi.mocked(fetchGuidePlaces).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { result } = await renderHost();
+    await act(async () => latest().ok(fix()));
+    expect(fetchGuidePlaces).toHaveBeenCalledTimes(1);
+    // Outdoors the GPS sends a fix every second or so; on mobile data the lookup takes longer.
+    await act(async () => latest().ok(fix(20, 28.46801)));
+    await act(async () => answer({ ok: true, data: [place] }));
+    expect(result.current.decision?.next?.id).toBe("p1");
+    expect(result.current.searching).toBe(false);
   });
 });
